@@ -15,24 +15,36 @@
     .toolbar { max-width: 8.5in; margin: 16px auto; padding: 0 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
     .toolbar button { font: 800 1rem "Nunito", sans-serif; padding: 10px 18px; border-radius: 999px; border: 0; background: #c8102e; color: #fff; cursor: pointer; }
     .toolbar code { background: #fff; padding: 4px 8px; border-radius: 6px; word-break: break-all; }
+    .sizes { display: inline-flex; border: 2px solid #c8102e; border-radius: 999px; overflow: hidden; }
+    .sizes label { padding: 8px 14px; font-weight: 800; cursor: pointer; background: #fff; color: #c8102e; }
+    .sizes input { position: absolute; opacity: 0; pointer-events: none; }
+    .sizes label:has(input:checked) { background: #c8102e; color: #fff; }
+    .sizes input:focus-visible + span { outline: 2px solid #1b6b45; outline-offset: 2px; }
+
+    /* Every measurement on the sign is a multiple of --s, so the whole layout
+       scales with the paper. --duck is set separately because 11x17 is taller
+       relative to its width than letter, and the duck soaks up the extra room. */
+    :root { --page-w: 8.5in; --page-h: 11in; --s: 1in; --duck: 2.8in; }
+    :root[data-size="tabloid"] { --page-w: 11in; --page-h: 17in; --s: 1.294in; --duck: 5.6in; }
+    :root[data-size="tabloid"] .toolbar { max-width: 11in; }
+
     .sign {
-      width: 8.5in; height: 11in; max-width: 100%; margin: 0 auto 24px; background: #fff; position: relative;
+      width: var(--page-w); height: var(--page-h); max-width: 100%; margin: 0 auto 24px; background: #fff; position: relative;
       display: flex; flex-direction: column; align-items: center; justify-content: space-between; text-align: center;
-      padding: .55in .5in .5in; box-sizing: border-box; overflow: hidden;
-      border: .28in solid transparent;
-      border-image: repeating-linear-gradient(45deg, #c8102e 0 .3in, #fff .3in .6in, #1b6b45 .6in .9in, #fff .9in 1.2in) 30;
+      padding: calc(.55 * var(--s)) calc(.5 * var(--s)) calc(.5 * var(--s)); box-sizing: border-box; overflow: hidden;
+      border: calc(.28 * var(--s)) solid transparent;
+      border-image: repeating-linear-gradient(45deg, #c8102e 0 calc(.3 * var(--s)), #fff calc(.3 * var(--s)) calc(.6 * var(--s)), #1b6b45 calc(.6 * var(--s)) calc(.9 * var(--s)), #fff calc(.9 * var(--s)) calc(1.2 * var(--s))) 30;
     }
-    h1 { font-family: "Mountains of Christmas", cursive; font-size: 1in; line-height: .95; margin: 0; color: #c8102e; }
-    h1 span { display: block; color: #1b6b45; font-size: .62in; }
-    .duck { width: 2.8in; }
-    .scan { display: flex; align-items: center; gap: .35in; text-align: left; }
-    #qr { padding: 10px; background: #fff; border: 4px solid #2b2118; border-radius: 12px; }
-    #qr img, #qr canvas { display: block; width: 2.4in !important; height: 2.4in !important; }
-    .scan p { font-size: .26in; font-weight: 800; margin: 0 0 .08in; max-width: 3.4in; }
-    .scan small { font-size: .17in; color: #6d5d4f; display: block; }
-    .fine { font-size: .17in; color: #6d5d4f; margin: 0; }
+    h1 { font-family: "Mountains of Christmas", cursive; font-size: var(--s); line-height: .95; margin: 0; color: #c8102e; }
+    h1 span { display: block; color: #1b6b45; font-size: calc(.62 * var(--s)); }
+    .duck { width: var(--duck); }
+    .scan { display: flex; align-items: center; gap: calc(.35 * var(--s)); text-align: left; }
+    #qr { padding: calc(.1 * var(--s)); background: #fff; border: calc(.04 * var(--s)) solid #2b2118; border-radius: calc(.12 * var(--s)); }
+    #qr img, #qr canvas { display: block; width: calc(2.4 * var(--s)) !important; height: calc(2.4 * var(--s)) !important; }
+    .scan p { font-size: calc(.26 * var(--s)); font-weight: 800; margin: 0 0 calc(.08 * var(--s)); max-width: calc(3.4 * var(--s)); }
+    .scan small { font-size: calc(.17 * var(--s)); color: #6d5d4f; display: block; }
+    .fine { font-size: calc(.17 * var(--s)); color: #6d5d4f; margin: 0; }
     @media print {
-      @page { size: letter; margin: 0; }
       body { background: #fff; }
       .toolbar { display: none; }
       .sign { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -41,6 +53,10 @@
 </head>
 <body>
   <div class="toolbar">
+    <div class="sizes" role="radiogroup" aria-label="Paper size">
+      <label><input type="radio" name="size" value="letter" checked><span>8.5 × 11</span></label>
+      <label><input type="radio" name="size" value="tabloid"><span>11 × 17</span></label>
+    </div>
     <button onclick="window.print()">🖨️ Print sign</button>
     <span>QR code points to: <code id="url"></code></span>
   </div>
@@ -56,7 +72,22 @@
     </div>
     <p class="fine">After New Year's, please return me home. Details are on the website.</p>
   </div>
+  <style id="page-size"></style>
   <script>
+    // @page can't read CSS variables, so the page size rule is swapped in from JS.
+    const PAGE = { letter: "8.5in 11in", tabloid: "11in 17in" };
+    function setSize(size) {
+      if (!PAGE[size]) size = "letter";
+      document.documentElement.dataset.size = size;
+      document.getElementById("page-size").textContent = `@media print { @page { size: ${PAGE[size]}; margin: 0; } }`;
+      document.querySelector(`input[name=size][value=${size}]`).checked = true;
+      const u = new URL(location.href);
+      u.searchParams.set("size", size);
+      history.replaceState(null, "", u);
+    }
+    document.querySelectorAll("input[name=size]").forEach(r => r.addEventListener("change", () => setSize(r.value)));
+    setSize(new URLSearchParams(location.search).get("size") || "letter");
+
     const target = new URL("register.html", location.href).href;
     document.getElementById("url").textContent = target;
     new QRCode(document.getElementById("qr"), { text: target, width: 480, height: 480, correctLevel: QRCode.CorrectLevel.M });
