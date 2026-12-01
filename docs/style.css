@@ -89,7 +89,7 @@ h2 { font-size: clamp(1.9rem, 5vw, 2.6rem); color: var(--red); margin: 0 0 .4em;
 .tagline { font-size: 1.15rem; max-width: 620px; margin: 0 auto; opacity: .95; }
 .poem { max-width: 640px; margin: 4px auto 0; font-size: 1.12rem; line-height: 1.6; font-style: italic; }
 .poem p { margin: 0 0 .7em; text-wrap: balance; }
-.poem p:last-child { margin-bottom: 0; font-weight: 800; font-style: normal; color: var(--gold); text-shadow: 0 1px 0 rgba(0,0,0,.2); }
+.poem p:last-child { margin-bottom: 0; font-weight: 800; font-style: normal; }
 @media (max-width: 520px) { .poem { font-size: 1rem; } }
 
 .hero-duck {
