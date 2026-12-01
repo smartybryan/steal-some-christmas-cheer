@@ -88,7 +88,10 @@
     document.querySelectorAll("input[name=size]").forEach(r => r.addEventListener("change", () => setSize(r.value)));
     setSize(new URLSearchParams(location.search).get("size") || "letter");
 
-    const target = new URL("register.html", location.href).href;
+    // The admin's duck (no ?id=) keeps the original QR target, so signs that
+    // are already printed keep working. Every other duck gets its own.
+    const duckId = (new URLSearchParams(location.search).get("id") || "").trim().toLowerCase();
+    const target = new URL("register.html" + (duckId ? "?id=" + encodeURIComponent(duckId) : ""), location.href).href;
     document.getElementById("url").textContent = target;
     new QRCode(document.getElementById("qr"), { text: target, width: 480, height: 480, correctLevel: QRCode.CorrectLevel.M });
   </script>

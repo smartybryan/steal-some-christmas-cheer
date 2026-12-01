@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/smartybryan/steal-some-christmas-cheer/internal/imaging"
@@ -15,24 +16,33 @@ import (
 // The Duck HQ photo is uploaded by the owner and shown at the start of the
 // public trail.
 
-func (s *Server) homePhotoURL(ctx context.Context) string {
-	version, ok, err := s.store.ImageVersion(ctx, store.HomePhotoName)
+func (s *Server) homePhotoURL(ctx context.Context, duck string) string {
+	version, ok, err := s.store.ImageVersion(ctx, store.HomePhotoName(duck))
 	if err != nil {
 		log.Printf("home photo version: %v", err)
 	}
 	if !ok {
 		return ""
 	}
-	return s.cfg.PublicURL + "/api/home-photo?v=" + strconv.FormatInt(version, 36)
+	q := url.Values{"v": {strconv.FormatInt(version, 36)}}
+	if duck != store.OwnerDuck {
+		q.Set("id", duck)
+	}
+	return s.cfg.PublicURL + "/api/home-photo?" + q.Encode()
 }
 
 func (s *Server) handleHomePhoto(w http.ResponseWriter, r *http.Request) {
-	photo, err := s.store.Image(r.Context(), store.HomePhotoName)
+	duck := r.URL.Query().Get("id")
+	if duck != store.OwnerDuck && !validDuckID(duck) {
+		http.NotFound(w, r)
+		return
+	}
+	photo, err := s.store.Image(r.Context(), store.HomePhotoName(duck))
 	// The URL changes whenever the photo does, so it can be cached for a long time.
 	writePhoto(w, photo, err, "public, max-age=86400")
 }
 
-func (s *Server) handlePutHomePhoto(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handlePutHomePhoto(w http.ResponseWriter, r *http.Request, duck string) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "That upload was too big or garbled. Try a smaller photo.")
@@ -43,15 +53,15 @@ func (s *Server) handlePutHomePhoto(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.store.SaveImage(r.Context(), store.HomePhotoName, photo, s.cfg.Now()); err != nil {
+	if err := s.store.SaveImage(r.Context(), store.HomePhotoName(duck), photo, s.cfg.Now()); err != nil {
 		serverError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"homePhotoUrl": s.homePhotoURL(r.Context())})
+	writeJSON(w, http.StatusOK, map[string]any{"homePhotoUrl": s.homePhotoURL(r.Context(), duck)})
 }
 
-func (s *Server) handleDeleteHomePhoto(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.DeleteImage(r.Context(), store.HomePhotoName); err != nil {
+func (s *Server) handleDeleteHomePhoto(w http.ResponseWriter, r *http.Request, duck string) {
+	if err := s.store.DeleteImage(r.Context(), store.HomePhotoName(duck)); err != nil {
 		serverError(w, err)
 		return
 	}

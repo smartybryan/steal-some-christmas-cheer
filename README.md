@@ -11,8 +11,9 @@ someone else steals the duck from that house, so finding it is part of the fun.
 
 ```
 GitHub Pages (docs/)  ──fetch──▶  Go server (you host it)  ──▶  SQLite (data/duck.db)
- index.html  trail                 /api/public  /api/register        registrations + photos
- register.html  QR target          /api/owner/*  (password login)     owner settings
+ index.html  trail                 /api/public  /api/register        ducks + registrations + photos
+ register.html  QR target          /api/owner/*  (password login)     owner settings per duck
+ join.html  invite landing         /api/join  /api/admin/*  (ducks and invites)
  owner.html  vetting + settings    /review/{id}  (signed link from email/text)
  sign.html  printable lawn sign    ──▶ email (SMTP) and/or text (Twilio) to the owner
 ```
@@ -24,6 +25,24 @@ GitHub Pages (docs/)  ──fetch──▶  Go server (you host it)  ──▶  
 - **Privacy:** only the street name and city are shown publicly (e.g. "Maple St, Springfield"). You can
   edit that text when you approve. Photos are re-encoded server-side, which strips EXIF/GPS metadata.
 - **Abuse protection:** registrations are rate-limited per IP (5/hour), with a honeypot field and upload size limits.
+
+## More than one duck
+
+Other people can run their own duck on the same site, but only with an invite from you (the admin).
+
+- **Your duck is the default.** Pages without an `id` (`index.html`, `register.html`, `sign.html`) are your duck,
+  exactly as before, so signs you have already printed keep working.
+- **Inviting someone:** on `owner.html`, open **Other ducks** and create an invite link. Each link works once and
+  expires after 30 days. The person opens it (`join.html?invite=…`), picks a name and password, and gets a duck ID.
+- **Their duck** lives at `index.html?id=<duck id>`, and their printable sign (`sign.html?id=<duck id>`) has its own
+  QR code pointing to `register.html?id=<duck id>`. They vet photos and edit settings at `owner.html?id=<duck id>`,
+  logging in with their own password. Registration emails go to the address in their settings. (`NOTIFY_EMAIL` and
+  SMS go only to you.)
+- **Managing ducks:** **Other ducks** lists every duck with its owner, email, and number of heists. Deleting one
+  removes its trail, photos, and settings, and its QR code and login stop working.
+
+Upgrading an existing `duck.db` is automatic: on startup, existing registrations and settings become your duck.
+Back up `data/` first anyway.
 
 ## Running the server
 

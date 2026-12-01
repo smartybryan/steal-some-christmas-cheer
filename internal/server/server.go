@@ -31,6 +31,7 @@ const (
 	maxPhotoSide   = 1600
 	ownerTokenTTL  = 30 * 24 * time.Hour
 	reviewLinkTTL  = 30 * 24 * time.Hour
+	inviteTTL      = 30 * 24 * time.Hour
 )
 
 // Config controls the server's behavior.
@@ -59,6 +60,7 @@ type Server struct {
 	notifier   notify.Notifier
 	registerRL *rateLimiter
 	loginRL    *rateLimiter
+	joinRL     *rateLimiter
 }
 
 // New builds a Server.
@@ -72,6 +74,7 @@ func New(cfg Config, st *store.Store, n notify.Notifier) *Server {
 		notifier:   n,
 		registerRL: newRateLimiter(5, time.Hour),
 		loginRL:    newRateLimiter(10, 15*time.Minute),
+		joinRL:     newRateLimiter(10, time.Hour),
 	}
 }
 
@@ -92,6 +95,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/owner/home-photo", s.owner(s.handlePutHomePhoto))
 	mux.HandleFunc("DELETE /api/owner/home-photo", s.owner(s.handleDeleteHomePhoto))
 	mux.HandleFunc("GET /api/home-photo", s.handleHomePhoto)
+
+	mux.HandleFunc("GET /api/join/{code}", s.handleCheckInvite)
+	mux.HandleFunc("POST /api/join", s.handleJoin)
+	mux.HandleFunc("GET /api/admin/ducks", s.admin(s.handleListDucks))
+	mux.HandleFunc("DELETE /api/admin/ducks/{duck}", s.admin(s.handleDeleteDuck))
+	mux.HandleFunc("GET /api/admin/invites", s.admin(s.handleListInvites))
+	mux.HandleFunc("POST /api/admin/invites", s.admin(s.handleCreateInvite))
+	mux.HandleFunc("DELETE /api/admin/invites/{code}", s.admin(s.handleDeleteInvite))
 
 	mux.HandleFunc("GET /review/{id}", s.handleReviewPage)
 	mux.HandleFunc("GET /review/{id}/photo", s.handleReviewPhoto)
@@ -116,12 +127,16 @@ type publicStop struct {
 }
 
 func (s *Server) handlePublic(w http.ResponseWriter, r *http.Request) {
-	settings, err := s.store.Settings(r.Context())
+	duck, ok := s.duckParam(w, r, r.URL.Query().Get("id"))
+	if !ok {
+		return
+	}
+	settings, err := s.store.Settings(r.Context(), duck)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	trail, total, err := s.store.PublicTrail(r.Context(), settings.RevealAll)
+	trail, total, err := s.store.PublicTrail(r.Context(), duck, settings.RevealAll)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -137,7 +152,7 @@ func (s *Server) handlePublic(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings":     settings.Public(),
-		"homePhotoUrl": s.homePhotoURL(r.Context()),
+		"homePhotoUrl": s.homePhotoURL(r.Context(), duck),
 		"stops":        stops,
 		"totalSteals":  total,
 	})
@@ -148,12 +163,17 @@ func (s *Server) handlePublicPhoto(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	settings, err := s.store.Settings(r.Context())
+	reg, err := s.store.Get(r.Context(), id)
+	if err != nil {
+		writePhoto(w, nil, err, "")
+		return
+	}
+	settings, err := s.store.Settings(r.Context(), reg.DuckID)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	photo, err := s.store.PublicPhoto(r.Context(), id, settings.RevealAll)
+	photo, err := s.store.PublicPhoto(r.Context(), reg.DuckID, id, settings.RevealAll)
 	writePhoto(w, photo, err, "public, max-age=300")
 }
 
@@ -175,7 +195,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	duck, ok := s.duckParam(w, r, r.FormValue("duck"))
+	if !ok {
+		return
+	}
 	reg := store.Registration{
+		DuckID:    duck,
 		CreatedAt: s.cfg.Now().UTC(),
 		Name:      clean(r.FormValue("name")),
 		Street:    clean(r.FormValue("street")),
@@ -206,27 +231,34 @@ func (s *Server) notifyOwner(id int64, reg store.Registration) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	subject := "🦆 The duck has a new home! A photo needs vetting"
-	body := fmt.Sprintf("%s registered the duck at %s, %s.\n\nApprove or reject: %s\n\nOwner page: %s/owner.html",
-		reg.Name, reg.Street, reg.City, s.reviewURL(id), strings.TrimSuffix(s.cfg.SiteURL, "/"))
-	_ = s.notifier.Notify(ctx, subject, body)
-	if err := s.sendEmail(ctx, subject, body); err != nil && !errors.Is(err, errNoEmail) {
+	body := fmt.Sprintf("%s registered the duck at %s, %s.\n\nApprove or reject: %s\n\nOwner page: %s",
+		reg.Name, reg.Street, reg.City, s.reviewURL(id), s.siteLink("owner.html", reg.DuckID))
+	if reg.DuckID == store.OwnerDuck {
+		_ = s.notifier.Notify(ctx, subject, body) // the server's SMS/log notifiers belong to the admin
+	} else {
+		_ = notify.Log{}.Notify(ctx, subject+" (duck "+reg.DuckID+")", body)
+	}
+	if err := s.sendEmail(ctx, reg.DuckID, subject, body); err != nil && !errors.Is(err, errNoEmail) {
 		log.Printf("notify email: %v", err)
 	}
 }
 
 var errNoEmail = errors.New("email not configured")
 
-// sendEmail emails the owner at the address from the owner settings, falling
-// back to the server's default recipient.
-func (s *Server) sendEmail(ctx context.Context, subject, body string) error {
+// sendEmail emails a duck's owner at the address from their settings. The
+// admin's duck falls back to the server's default recipient.
+func (s *Server) sendEmail(ctx context.Context, duck, subject, body string) error {
 	if s.cfg.Email == nil {
 		return errNoEmail
 	}
-	settings, err := s.store.Settings(ctx)
+	settings, err := s.store.Settings(ctx, duck)
 	if err != nil {
 		return err
 	}
-	to := orDefault(settings.NotifyEmail, s.cfg.EmailFallback)
+	to := settings.NotifyEmail
+	if duck == store.OwnerDuck {
+		to = orDefault(to, s.cfg.EmailFallback)
+	}
 	if to == "" {
 		return errNoEmail
 	}
@@ -250,30 +282,86 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Password string `json:"password"`
+		Duck     string `json:"duck"` // empty for the site admin
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "Bad request.")
 		return
 	}
-	if !auth.PasswordMatches(body.Password, s.cfg.OwnerPassword) {
+	if !s.passwordMatches(r.Context(), body.Duck, body.Password) {
 		writeError(w, http.StatusUnauthorized, "That's not the secret password. Naughty list!")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": s.cfg.Signer.OwnerToken(s.cfg.Now(), ownerTokenTTL)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token":  s.cfg.Signer.SessionToken(body.Duck, s.cfg.Now(), ownerTokenTTL),
+		"duckId": body.Duck,
+	})
 }
 
-func (s *Server) owner(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if token == "" {
-			token = r.URL.Query().Get("t") // for <img src> tags
+func (s *Server) passwordMatches(ctx context.Context, duck, password string) bool {
+	if duck == store.OwnerDuck {
+		return auth.PasswordMatches(password, s.cfg.OwnerPassword)
+	}
+	if !validDuckID(duck) {
+		return false
+	}
+	d, err := s.store.Duck(ctx, duck)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			log.Printf("login: %v", err)
 		}
-		if !s.cfg.Signer.VerifyOwnerToken(token, s.cfg.Now()) {
-			writeError(w, http.StatusUnauthorized, "Please log in again.")
+		return false
+	}
+	return auth.CheckPassword(password, d.PasswordHash)
+}
+
+// ownerHandler handles a request from the logged-in owner of duck.
+type ownerHandler func(w http.ResponseWriter, r *http.Request, duck string)
+
+// owner requires a valid session token and passes along which duck it's for.
+func (s *Server) owner(next ownerHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		duck, ok := s.sessionDuck(w, r)
+		if ok {
+			next(w, r, duck)
+		}
+	}
+}
+
+// admin requires a session token for the site admin (the owner of OwnerDuck).
+func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		duck, ok := s.sessionDuck(w, r)
+		if !ok {
+			return
+		}
+		if duck != store.OwnerDuck {
+			writeError(w, http.StatusForbidden, "Only the site admin can do that.")
 			return
 		}
 		next(w, r)
 	}
+}
+
+func (s *Server) sessionDuck(w http.ResponseWriter, r *http.Request) (string, bool) {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if token == "" {
+		token = r.URL.Query().Get("t") // for <img src> tags
+	}
+	duck, ok := s.cfg.Signer.VerifySessionToken(token, s.cfg.Now())
+	if ok {
+		// A deleted duck's sessions stop working.
+		_, err := s.store.Duck(r.Context(), duck)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			serverError(w, err)
+			return "", false
+		}
+		ok = err == nil
+	}
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "Please log in again.")
+	}
+	return duck, ok
 }
 
 type ownerRegistration struct {
@@ -281,8 +369,8 @@ type ownerRegistration struct {
 	PhotoURL string `json:"photoUrl,omitempty"`
 }
 
-func (s *Server) handleListRegistrations(w http.ResponseWriter, r *http.Request) {
-	regs, err := s.store.All(r.Context())
+func (s *Server) handleListRegistrations(w http.ResponseWriter, r *http.Request, duck string) {
+	regs, err := s.store.All(r.Context(), duck)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -299,9 +387,13 @@ func (s *Server) handleListRegistrations(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"registrations": out})
 }
 
-func (s *Server) handleOwnerPhoto(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleOwnerPhoto(w http.ResponseWriter, r *http.Request, duck string) {
 	id, ok := pathID(w, r)
 	if !ok {
+		return
+	}
+	if _, err := s.ownedRegistration(r.Context(), duck, id); err != nil {
+		writePhoto(w, nil, err, "")
 		return
 	}
 	photo, err := s.store.Photo(r.Context(), id)
@@ -314,7 +406,16 @@ type reviewRequest struct {
 	PublicLocation string `json:"publicLocation"`
 }
 
-func (s *Server) handleReviewAPI(w http.ResponseWriter, r *http.Request) {
+// ownedRegistration returns a registration only if it belongs to duck.
+func (s *Server) ownedRegistration(ctx context.Context, duck string, id int64) (store.Registration, error) {
+	reg, err := s.store.Get(ctx, id)
+	if err == nil && reg.DuckID != duck {
+		err = store.ErrNotFound
+	}
+	return reg, err
+}
+
+func (s *Server) handleReviewAPI(w http.ResponseWriter, r *http.Request, duck string) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
@@ -324,7 +425,11 @@ func (s *Server) handleReviewAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Bad request.")
 		return
 	}
-	if err := s.applyReview(r.Context(), id, req); err != nil {
+	reg, err := s.ownedRegistration(r.Context(), duck, id)
+	if err == nil {
+		err = s.applyReview(r.Context(), reg, req)
+	}
+	if err != nil {
 		reviewError(w, err)
 		return
 	}
@@ -333,9 +438,9 @@ func (s *Server) handleReviewAPI(w http.ResponseWriter, r *http.Request) {
 
 var errBadAction = errors.New("unknown action")
 
-func (s *Server) applyReview(ctx context.Context, id int64, req reviewRequest) error {
+func (s *Server) applyReview(ctx context.Context, current store.Registration, req reviewRequest) error {
 	if req.Action == "delete" {
-		return s.store.Delete(ctx, id)
+		return s.store.Delete(ctx, current.ID)
 	}
 	var status store.Status
 	switch req.Action {
@@ -348,13 +453,9 @@ func (s *Server) applyReview(ctx context.Context, id int64, req reviewRequest) e
 	default:
 		return errBadAction
 	}
-	current, err := s.store.Get(ctx, id)
-	if err != nil {
-		return err
-	}
 	name := orDefault(clean(req.Name), current.Name)
 	location := orDefault(clean(req.PublicLocation), current.PublicLocation)
-	return s.store.Review(ctx, id, status, truncate(name, 60), truncate(location, 120))
+	return s.store.Review(ctx, current.ID, status, truncate(name, 60), truncate(location, 120))
 }
 
 func reviewError(w http.ResponseWriter, err error) {
@@ -368,33 +469,41 @@ func reviewError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	settings, err := s.store.Settings(r.Context())
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, duck string) {
+	settings, err := s.store.Settings(r.Context(), duck)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.ownerSettings(r.Context(), settings))
+	writeJSON(w, http.StatusOK, s.ownerSettings(r.Context(), duck, settings))
 }
 
 type ownerSettings struct {
 	store.Settings
 	EmailConfigured bool   `json:"emailConfigured"` // the server can send email (SMTP is set up)
 	HomePhotoURL    string `json:"homePhotoUrl"`
+	DuckID          string `json:"duckId"`
+	IsAdmin         bool   `json:"isAdmin"`
+	TrailURL        string `json:"trailUrl"`
+	SignURL         string `json:"signUrl"`
 }
 
-func (s *Server) ownerSettings(ctx context.Context, settings store.Settings) ownerSettings {
+func (s *Server) ownerSettings(ctx context.Context, duck string, settings store.Settings) ownerSettings {
 	return ownerSettings{
 		Settings:        settings,
 		EmailConfigured: s.cfg.Email != nil,
-		HomePhotoURL:    s.homePhotoURL(ctx),
+		HomePhotoURL:    s.homePhotoURL(ctx, duck),
+		DuckID:          duck,
+		IsAdmin:         duck == store.OwnerDuck,
+		TrailURL:        s.siteLink("index.html", duck),
+		SignURL:         s.siteLink("sign.html", duck),
 	}
 }
 
-func (s *Server) handleTestEmail(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleTestEmail(w http.ResponseWriter, r *http.Request, duck string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	err := s.sendEmail(ctx, "🦆 Test from Steal Some Christmas Cheer",
+	err := s.sendEmail(ctx, duck, "🦆 Test from Steal Some Christmas Cheer",
 		"Ho ho ho! Email alerts are working. You'll get a message like this whenever someone registers the duck.")
 	switch {
 	case errors.Is(err, errNoEmail) && s.cfg.Email == nil:
@@ -409,12 +518,27 @@ func (s *Server) handleTestEmail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request, duck string) {
 	var settings store.Settings
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&settings); err != nil {
 		writeError(w, http.StatusBadRequest, "Bad request.")
 		return
 	}
+	settings, msg := sanitizeSettings(settings)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if err := s.store.SaveSettings(r.Context(), duck, settings); err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.ownerSettings(r.Context(), duck, settings))
+}
+
+// sanitizeSettings cleans up owner settings, or returns a message for the
+// user if they're invalid.
+func sanitizeSettings(settings store.Settings) (store.Settings, string) {
 	settings.OwnerName = truncate(clean(settings.OwnerName), 80)
 	settings.HomeLocation = truncate(clean(settings.HomeLocation), 120)
 	settings.ReturnAddress = truncate(cleanMultiline(settings.ReturnAddress), 300)
@@ -424,19 +548,48 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if settings.NotifyEmail != "" {
 		addr, err := mail.ParseAddress(settings.NotifyEmail)
 		if err != nil || addr.Name != "" || len(addr.Address) > 254 {
-			writeError(w, http.StatusBadRequest, "That email address doesn't look right.")
-			return
+			return settings, "That email address doesn't look right."
 		}
 		settings.NotifyEmail = addr.Address
 	}
-	if err := s.store.SaveSettings(r.Context(), settings); err != nil {
-		serverError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, s.ownerSettings(r.Context(), settings))
+	return settings, ""
 }
 
 // ---------- helpers ----------
+
+var duckIDPattern = regexp.MustCompile(`^[a-z0-9]{4,32}$`)
+
+func validDuckID(id string) bool { return duckIDPattern.MatchString(id) }
+
+// duckParam resolves a duck ID from a request ("" is the admin's duck). If
+// there's no such duck it writes a 404 and returns false.
+func (s *Server) duckParam(w http.ResponseWriter, r *http.Request, id string) (string, bool) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == store.OwnerDuck {
+		return id, true
+	}
+	if validDuckID(id) {
+		_, err := s.store.Duck(r.Context(), id)
+		if err == nil {
+			return id, true
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			serverError(w, err)
+			return "", false
+		}
+	}
+	writeError(w, http.StatusNotFound, "We couldn't find that duck. Check the link on the sign.")
+	return "", false
+}
+
+// siteLink returns the URL of a page on the website for a duck.
+func (s *Server) siteLink(page, duck string) string {
+	link := strings.TrimSuffix(s.cfg.SiteURL, "/") + "/" + page
+	if duck != store.OwnerDuck {
+		link += "?id=" + url.QueryEscape(duck)
+	}
+	return link
+}
 
 func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

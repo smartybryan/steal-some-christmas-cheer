@@ -65,7 +65,7 @@
     const { api, el, formatDate } = Duck;
     const stops = document.getElementById("stops");
     try {
-      const data = await api("/api/public");
+      const data = await api(Duck.withDuck("/api/public"));
       render(data);
     } catch (err) {
       stops.replaceChildren(el("li", { class: "notice error" }, "The duck trail is hiding too! " + err.message));

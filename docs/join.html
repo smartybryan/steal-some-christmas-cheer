@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Start Your Own Duck</title>
+  <link rel="icon" href="duck.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Mountains+of+Christmas:wght@700&family=Nunito:wght@400;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <ul class="lights" aria-hidden="true"><li></li><li></li><li></li><li></li><li></li><li></li><li></li><li></li><li></li><li></li><li></li><li></li></ul>
+    <img class="hero-duck" src="duck.svg" alt="" style="width:min(160px,45vw)">
+    <h1>Start your own duck!</h1>
+    <p class="tagline">You've been invited to run your own Steal Some Christmas Cheer duck, with its own trail, its own owner page, and a printable sign with its own QR code.</p>
+  </header>
+
+  <main>
+    <section class="card" id="form-card" style="max-width:520px;margin-inline:auto">
+      <form id="form" novalidate>
+        <div class="field">
+          <label for="ownerName">Your name <span class="hint">(shown publicly, e.g. “The Smith Family”)</span></label>
+          <input type="text" id="ownerName" maxlength="80" required autocomplete="name">
+        </div>
+        <div class="field">
+          <label for="notifyEmail">📬 Email me when someone registers my duck <span class="hint">(optional, private)</span></label>
+          <input type="email" id="notifyEmail" maxlength="254" autocomplete="email" placeholder="you@example.com">
+        </div>
+        <div class="field">
+          <label for="password">Choose a password <span class="hint">(at least 8 characters)</span></label>
+          <input type="password" id="password" minlength="8" required autocomplete="new-password">
+        </div>
+        <div class="field">
+          <label for="password2">Type it again</label>
+          <input type="password" id="password2" minlength="8" required autocomplete="new-password">
+        </div>
+        <div id="error" class="notice error hidden" role="alert"></div>
+        <button class="btn red" id="submit" type="submit">🦆 Create my duck</button>
+      </form>
+    </section>
+  </main>
+
+  <script>
+  (function () {
+    const { api } = Duck;
+    const invite = new URLSearchParams(location.search).get("invite") || "";
+    const form = document.getElementById("form");
+    const submit = document.getElementById("submit");
+    const errorBox = document.getElementById("error");
+
+    function showError(msg) { errorBox.textContent = msg; errorBox.classList.remove("hidden"); }
+
+    if (!invite) {
+      showError("This page needs an invite link. Ask the duck's owner for one!");
+      submit.disabled = true;
+    } else {
+      api("/api/join/" + encodeURIComponent(invite)).catch((err) => {
+        showError(err.message);
+        submit.disabled = true;
+      });
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errorBox.classList.add("hidden");
+      const value = (id) => document.getElementById(id).value;
+      if (!value("ownerName").trim()) return showError("Please enter your name.");
+      if (value("password").length < 8) return showError("Please choose a password with at least 8 characters.");
+      if (value("password") !== value("password2")) return showError("Those passwords don't match.");
+
+      submit.disabled = true;
+      submit.textContent = "Inflating your duck…";
+      try {
+        const res = await api("/api/join", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ invite, ownerName: value("ownerName"), notifyEmail: value("notifyEmail"), password: value("password") }),
+        });
+        Duck.local.set("duckOwnerToken:" + res.duckId, res.token);
+        location.href = "owner.html?id=" + encodeURIComponent(res.duckId);
+      } catch (err) {
+        showError(err.message);
+        submit.disabled = false;
+        submit.textContent = "🦆 Create my duck";
+      }
+    });
+  })();
+  </script>
+</body>
+</html>

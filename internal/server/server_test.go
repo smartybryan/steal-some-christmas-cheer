@@ -384,3 +384,211 @@ func (this *ServerFixture) TestHomePhotoURLChangesWhenReplaced() {
 	this.uploadHomePhoto(token)
 	this.So(this.homePhotoURL(), should.NotEqual, first)
 }
+
+// ---------- multiple ducks ----------
+
+func (this *ServerFixture) authed(method, path, token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return this.do(req)
+}
+
+func (this *ServerFixture) createInvite(adminToken string) string {
+	rec := this.authed(http.MethodPost, "/api/admin/invites", adminToken, `{"note":"The Joneses"}`)
+	this.So(rec.Code, should.Equal, http.StatusCreated)
+	var inv struct{ Code, URL string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &inv)
+	this.So(inv.URL, should.Equal, "https://smartybryan.github.io/steal-some-christmas-cheer/join.html?invite="+inv.Code)
+	return inv.Code
+}
+
+func (this *ServerFixture) join(invite string) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]string{
+		"invite": invite, "password": "rudolph-red", "ownerName": "The Joneses", "notifyEmail": "jones@example.com",
+	})
+	return this.do(httptest.NewRequest(http.MethodPost, "/api/join", bytes.NewReader(body)))
+}
+
+// newDuck creates a tenant duck through an invite and returns its ID and token.
+func (this *ServerFixture) newDuck() (string, string) {
+	rec := this.join(this.createInvite(this.login()))
+	this.So(rec.Code, should.Equal, http.StatusCreated)
+	var res struct{ DuckID, Token string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	this.So(res.DuckID, should.NotBeEmpty)
+	return res.DuckID, res.Token
+}
+
+func (this *ServerFixture) registerFor(duck, name, street string) *httptest.ResponseRecorder {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	_ = w.WriteField("duck", duck)
+	_ = w.WriteField("name", name)
+	_ = w.WriteField("street", street)
+	_ = w.WriteField("city", "Shelbyville")
+	part, _ := w.CreateFormFile("photo", "duck.png")
+	_ = png.Encode(part, image.NewRGBA(image.Rect(0, 0, 20, 10)))
+	_ = w.Close()
+	req := httptest.NewRequest(http.MethodPost, "/api/register", &body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.RemoteAddr = "10.0.0.2:1234"
+	return this.do(req)
+}
+
+func (this *ServerFixture) publicFor(duck string) publicResponse {
+	rec := this.do(httptest.NewRequest(http.MethodGet, "/api/public?id="+duck, nil))
+	this.So(rec.Code, should.Equal, http.StatusOK)
+	var res publicResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	return res
+}
+
+func (this *ServerFixture) TestInvitedDuckHasItsOwnTrail() {
+	duck, token := this.newDuck()
+	this.So(this.registerFor(duck, "Tenant Elves", "1 Fir Rd").Code, should.Equal, http.StatusCreated)
+	this.So(this.registerFor(duck, "Tenant Reindeer", "2 Fir Rd").Code, should.Equal, http.StatusCreated)
+	this.So(this.register("Owner Elves", "12 Candy Cane Ln").Code, should.Equal, http.StatusCreated)
+
+	this.So(this.authed(http.MethodPost, "/api/owner/registrations/1", token, `{"action":"approve"}`).Code, should.Equal, http.StatusOK)
+
+	tenant := this.publicFor(duck)
+	this.So(tenant.TotalSteals, should.Equal, 2)
+	this.So(tenant.Stops, should.HaveLength, 1)
+	this.So(tenant.Stops[0].Name, should.Equal, "Tenant Elves")
+	this.So(this.do(httptest.NewRequest(http.MethodGet, "/api/photos/1", nil)).Code, should.Equal, http.StatusOK)
+
+	owner := this.public()
+	this.So(owner.TotalSteals, should.Equal, 1)
+	this.So(owner.Stops, should.BeEmpty)
+
+	var regs struct{ Registrations []struct{ Name string } }
+	_ = json.Unmarshal(this.authed(http.MethodGet, "/api/owner/registrations", token, "").Body.Bytes(), &regs)
+	this.So(regs.Registrations, should.HaveLength, 2)
+}
+
+func (this *ServerFixture) TestDucksCantTouchEachOthersRegistrations() {
+	duck, token := this.newDuck()
+	this.register("Owner Elves", "12 Candy Cane Ln")   // #1, the admin's duck
+	this.registerFor(duck, "Tenant Elves", "1 Fir Rd") // #2
+
+	this.So(this.authed(http.MethodPost, "/api/owner/registrations/1", token, `{"action":"delete"}`).Code, should.Equal, http.StatusNotFound)
+	this.So(this.authed(http.MethodGet, "/api/owner/photos/1", token, "").Code, should.Equal, http.StatusNotFound)
+	this.So(this.review(this.login(), 2, "delete"), should.Equal, http.StatusNotFound)
+
+	_, err := this.store.Get(context.Background(), 1)
+	this.So(err, should.BeNil)
+	_, err = this.store.Get(context.Background(), 2)
+	this.So(err, should.BeNil)
+}
+
+func (this *ServerFixture) TestTenantLogsInWithTheirDuckAndPassword() {
+	duck, _ := this.newDuck()
+	login := func(body string) int {
+		return this.do(httptest.NewRequest(http.MethodPost, "/api/owner/login", strings.NewReader(body))).Code
+	}
+	this.So(login(`{"duck":"`+duck+`","password":"rudolph-red"}`), should.Equal, http.StatusOK)
+	this.So(login(`{"duck":"`+duck+`","password":"jingle"}`), should.Equal, http.StatusUnauthorized)
+	this.So(login(`{"duck":"nosuchduck","password":"rudolph-red"}`), should.Equal, http.StatusUnauthorized)
+}
+
+func (this *ServerFixture) TestOnlyTheAdminCanManageDucksAndInvites() {
+	duck, token := this.newDuck()
+	this.So(this.authed(http.MethodGet, "/api/admin/ducks", token, "").Code, should.Equal, http.StatusForbidden)
+	this.So(this.authed(http.MethodPost, "/api/admin/invites", token, "").Code, should.Equal, http.StatusForbidden)
+	this.So(this.authed(http.MethodDelete, "/api/admin/ducks/"+duck, token, "").Code, should.Equal, http.StatusForbidden)
+	this.So(this.authed(http.MethodGet, "/api/admin/ducks", "", "").Code, should.Equal, http.StatusUnauthorized)
+}
+
+func (this *ServerFixture) TestAdminSeesAndDeletesDucks() {
+	duck, token := this.newDuck()
+	this.registerFor(duck, "Tenant Elves", "1 Fir Rd")
+	admin := this.login()
+
+	var list struct {
+		Ducks []struct {
+			ID, OwnerName, NotifyEmail, TrailURL, SignURL string
+			Registrations, Pending                        int
+		}
+	}
+	_ = json.Unmarshal(this.authed(http.MethodGet, "/api/admin/ducks", admin, "").Body.Bytes(), &list)
+	this.So(list.Ducks, should.HaveLength, 1)
+	this.So(list.Ducks[0].ID, should.Equal, duck)
+	this.So(list.Ducks[0].OwnerName, should.Equal, "The Joneses")
+	this.So(list.Ducks[0].NotifyEmail, should.Equal, "jones@example.com")
+	this.So(list.Ducks[0].Pending, should.Equal, 1)
+	this.So(list.Ducks[0].SignURL, should.Equal, "https://smartybryan.github.io/steal-some-christmas-cheer/sign.html?id="+duck)
+
+	this.So(this.authed(http.MethodDelete, "/api/admin/ducks/"+duck, admin, "").Code, should.Equal, http.StatusOK)
+	this.So(this.authed(http.MethodGet, "/api/owner/registrations", token, "").Code, should.Equal, http.StatusUnauthorized)
+	this.So(this.do(httptest.NewRequest(http.MethodGet, "/api/public?id="+duck, nil)).Code, should.Equal, http.StatusNotFound)
+	this.So(this.registerFor(duck, "Late Elves", "3 Fir Rd").Code, should.Equal, http.StatusNotFound)
+}
+
+func (this *ServerFixture) TestInviteWorksOnlyOnce() {
+	admin := this.login()
+	code := this.createInvite(admin)
+	this.So(this.do(httptest.NewRequest(http.MethodGet, "/api/join/"+code, nil)).Code, should.Equal, http.StatusOK)
+	this.So(this.join(code).Code, should.Equal, http.StatusCreated)
+	this.So(this.join(code).Code, should.Equal, http.StatusBadRequest)
+	this.So(this.do(httptest.NewRequest(http.MethodGet, "/api/join/"+code, nil)).Code, should.Equal, http.StatusNotFound)
+	this.So(this.join("made-up").Code, should.Equal, http.StatusBadRequest)
+}
+
+func (this *ServerFixture) TestRevokedOrExpiredInvitesCantBeUsed() {
+	admin := this.login()
+	revoked := this.createInvite(admin)
+	this.So(this.authed(http.MethodDelete, "/api/admin/invites/"+revoked, admin, "").Code, should.Equal, http.StatusOK)
+	this.So(this.join(revoked).Code, should.Equal, http.StatusBadRequest)
+
+	expired := this.createInvite(admin)
+	this.now = this.now.Add(inviteTTL + time.Minute)
+	this.So(this.join(expired).Code, should.Equal, http.StatusBadRequest)
+}
+
+func (this *ServerFixture) TestJoinRequiresNameAndPassword() {
+	code := this.createInvite(this.login())
+	post := func(body string) int {
+		return this.do(httptest.NewRequest(http.MethodPost, "/api/join", strings.NewReader(body))).Code
+	}
+	this.So(post(`{"invite":"`+code+`","password":"rudolph-red"}`), should.Equal, http.StatusBadRequest)
+	this.So(post(`{"invite":"`+code+`","ownerName":"X","password":"short"}`), should.Equal, http.StatusBadRequest)
+	this.So(post(`{"invite":"`+code+`","ownerName":"X","password":"rudolph-red","notifyEmail":"nope"}`), should.Equal, http.StatusBadRequest)
+}
+
+func (this *ServerFixture) TestUnknownDuckIsNotFound() {
+	this.So(this.do(httptest.NewRequest(http.MethodGet, "/api/public?id=nosuchduck", nil)).Code, should.Equal, http.StatusNotFound)
+	this.So(this.do(httptest.NewRequest(http.MethodGet, "/api/public?id=../../x", nil)).Code, should.Equal, http.StatusNotFound)
+	this.So(this.registerFor("nosuchduck", "Elves", "1 Fir Rd").Code, should.Equal, http.StatusNotFound)
+}
+
+func (this *ServerFixture) TestTenantEmailGoesToTenantOnly() {
+	duck, _ := this.newDuck()
+	this.registerFor(duck, "Tenant Elves", "1 Fir Rd")
+	this.So(this.mailer.waitForMail(), should.Equal, []string{"jones@example.com"})
+
+	time.Sleep(50 * time.Millisecond)
+	this.notifier.mu.Lock()
+	defer this.notifier.mu.Unlock()
+	this.So(this.notifier.bodies, should.BeEmpty) // the admin's SMS isn't used for other ducks
+}
+
+func (this *ServerFixture) TestTenantHomePhotoIsSeparate() {
+	duck, token := this.newDuck()
+	this.So(this.uploadHomePhoto(token).Code, should.Equal, http.StatusOK)
+	this.So(this.homePhotoURL(), should.Equal, "")
+
+	rec := this.do(httptest.NewRequest(http.MethodGet, "/api/public?id="+duck, nil))
+	var res struct{ HomePhotoURL string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	this.So(res.HomePhotoURL, should.ContainSubstring, "id="+duck)
+	path := strings.TrimPrefix(res.HomePhotoURL, "https://api.example.com")
+	this.So(this.do(httptest.NewRequest(http.MethodGet, path, nil)).Code, should.Equal, http.StatusOK)
+}
+
+func (this *ServerFixture) TestTenantSettingsAreSeparate() {
+	_, token := this.newDuck()
+	this.So(this.putSettings(token, `{"ownerName":"The Joneses","returnAddress":"9 Fir Rd"}`).Code, should.Equal, http.StatusOK)
+	this.So(this.do(httptest.NewRequest(http.MethodGet, "/api/public", nil)).Body.String(), should.NotContainSubstring, "Joneses")
+}

@@ -104,6 +104,7 @@
 
       const data = new FormData();
       for (const id of ["name", "street", "city", "message", "website"]) data.append(id, value(id));
+      data.append("duck", Duck.duckId);
       data.append("photo", photo, "duck.jpg");
 
       submit.disabled = true;
@@ -126,13 +127,21 @@
       const note = document.getElementById("return-note");
       note.textContent = "Remember: if you have the duck after New Year's, please return it to its owner.";
       try {
-        const { settings } = await api("/api/public");
+        const { settings } = await api(Duck.withDuck("/api/public"));
         if (settings.returnAddress) {
           note.replaceChildren("If you still have the duck after New Year's, please return it" +
             (settings.returnBy ? ` by ${settings.returnBy}` : "") + " to: ",
             el("strong", {}, settings.returnAddress.replace(/\n/g, ", ")));
         }
       } catch { /* the default note is fine */ }
+    }
+
+    // Catch a mistyped or deleted duck before anyone fills in the form.
+    if (Duck.duckId) {
+      api(Duck.withDuck("/api/public")).catch((err) => {
+        showError(err.message);
+        submit.disabled = true;
+      });
     }
 
     function showError(msg) { errorBox.textContent = msg; errorBox.classList.remove("hidden"); }

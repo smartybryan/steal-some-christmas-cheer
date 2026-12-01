@@ -264,3 +264,11 @@ footer { text-align: center; color: var(--muted); padding: 24px 16px 40px; font-
 
 /* The cartoon duck, used inline in text in place of the 🦆 emoji. */
 .duck-icon { height: 1.2em; width: auto; vertical-align: -0.25em; }
+
+/* Owner page: other ducks and invites */
+.invite { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; padding: 10px 0; border-top: 1px dashed var(--line); }
+.invite .actions, .duck-card .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.invite-url { font-family: ui-monospace, monospace; font-size: .85rem; word-break: break-all; margin: 4px 0; }
+.duck-card { margin-bottom: 16px; }
+.duck-card .meta { color: var(--muted); font-size: .9rem; margin: 6px 0 0; }
+#duck-links a { word-break: break-all; }

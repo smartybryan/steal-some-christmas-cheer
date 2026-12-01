@@ -34,7 +34,7 @@ var reviewTemplate = template.Must(template.New("review").Parse(`<!doctype html>
 </style></head><body><main>
 {{if .Done}}
  <h1>{{.Done}}</h1>
- <p class="done"><a href="{{.SiteURL}}/owner.html">Open the owner page</a></p>
+ <p class="done"><a href="{{.OwnerURL}}">Open the owner page</a></p>
 {{else}}
  <h1><img src="{{.SiteURL}}/duck.svg" alt="" style="height:1.2em;width:auto;margin:0;vertical-align:-0.25em"> Vet this duck sighting</h1>
  <span class="status">Status: {{.Reg.Status}}</span>
@@ -64,6 +64,7 @@ type reviewView struct {
 	PhotoURL string
 	Exp, Sig string
 	SiteURL  string
+	OwnerURL string
 	Done     string
 }
 
@@ -88,7 +89,7 @@ func (s *Server) handleReviewPage(w http.ResponseWriter, r *http.Request) {
 	}
 	reg, err := s.store.Get(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
-		s.renderReview(w, reviewView{Done: "That registration was already deleted."})
+		s.renderReview(w, reviewView{Done: "That registration was already deleted.", OwnerURL: s.siteLink("owner.html", "")})
 		return
 	}
 	if err != nil {
@@ -96,6 +97,7 @@ func (s *Server) handleReviewPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.renderReview(w, reviewView{
+		OwnerURL: s.siteLink("owner.html", reg.DuckID),
 		Reg:      reg,
 		PhotoURL: r.URL.Path + "/photo?" + q.Encode(),
 		Exp:      q.Get("exp"),
@@ -128,7 +130,13 @@ func (s *Server) handleReviewSubmit(w http.ResponseWriter, r *http.Request) {
 		Name:           r.PostFormValue("name"),
 		PublicLocation: r.PostFormValue("publicLocation"),
 	}
-	if err := s.applyReview(r.Context(), id, req); err != nil && !errors.Is(err, store.ErrNotFound) {
+	// The signed link is for this registration, so it can be reviewed
+	// whichever duck it belongs to.
+	reg, err := s.store.Get(r.Context(), id)
+	if err == nil {
+		err = s.applyReview(r.Context(), reg, req)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		reviewError(w, err)
 		return
 	}
@@ -137,7 +145,7 @@ func (s *Server) handleReviewSubmit(w http.ResponseWriter, r *http.Request) {
 		"reject_photo": "🙈 Photo hidden. The stop will still appear on the trail.",
 		"delete":       "🗑️ Deleted.",
 	}[req.Action]
-	s.renderReview(w, reviewView{Done: done})
+	s.renderReview(w, reviewView{Done: done, OwnerURL: s.siteLink("owner.html", reg.DuckID)})
 }
 
 func (s *Server) renderReview(w http.ResponseWriter, v reviewView) {

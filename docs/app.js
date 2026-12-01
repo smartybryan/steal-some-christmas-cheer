@@ -2,6 +2,16 @@
 (function () {
   const base = ((window.DUCK_CONFIG && window.DUCK_CONFIG.apiBase) || "").replace(/\/$/, "");
 
+  // Which duck this page is about. No ?id= means the site admin's duck.
+  const duckId = (new URLSearchParams(location.search).get("id") || "").trim().toLowerCase();
+
+  // withDuck adds this page's duck ID to a site page or API path.
+  function withDuck(path) {
+    if (!duckId) return path;
+    const [main, hash] = path.split("#");
+    return main + (main.includes("?") ? "&" : "?") + "id=" + encodeURIComponent(duckId) + (hash != null ? "#" + hash : "");
+  }
+
   async function api(path, options = {}) {
     const res = await fetch(base + path, options);
     let body = null;
@@ -73,6 +83,15 @@
     }
   }
 
-  window.Duck = { api, el, formatDate, local: storage("localStorage"), apiBase: base, snow, shrinkImage };
-  document.addEventListener("DOMContentLoaded", () => snow());
+  // Keep links between the site's pages on the same duck.
+  function linkPages() {
+    if (!duckId) return;
+    for (const a of document.querySelectorAll("a[href]")) {
+      const href = a.getAttribute("href");
+      if (/^[\w-]+\.html(#.*)?$/.test(href)) a.setAttribute("href", withDuck(href));
+    }
+  }
+
+  window.Duck = { api, el, formatDate, local: storage("localStorage"), apiBase: base, snow, shrinkImage, duckId, withDuck };
+  document.addEventListener("DOMContentLoaded", () => { linkPages(); snow(); });
 })();

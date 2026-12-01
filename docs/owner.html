@@ -23,6 +23,7 @@
   <main>
     <section id="login" class="card hidden" style="max-width:420px;margin-inline:auto">
       <form id="login-form">
+        <p id="login-duck" class="hint hidden" style="margin-top:0"></p>
         <div class="field">
           <label for="password">Owner password</label>
           <input type="password" id="password" autocomplete="current-password" required>
@@ -33,9 +34,11 @@
     </section>
 
     <section id="app" class="hidden">
+      <p id="duck-links" class="notice info hidden"></p>
       <div class="tabs" role="tablist">
         <button role="tab" id="tab-regs" aria-selected="true" aria-controls="panel-regs">Registrations <span id="pending-count" class="badge hidden"></span></button>
         <button role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings">Settings</button>
+        <button role="tab" id="tab-ducks" aria-selected="false" aria-controls="panel-ducks" class="hidden">Other ducks</button>
       </div>
 
       <div id="panel-regs" role="tabpanel" aria-labelledby="tab-regs">
@@ -93,13 +96,32 @@
           <button class="btn" type="submit">Save settings</button>
         </form>
       </div>
+
+      <div id="panel-ducks" role="tabpanel" aria-labelledby="tab-ducks" class="hidden">
+        <div class="card">
+          <h3 style="margin-top:0">Invite someone to track their own duck</h3>
+          <p class="hint" style="margin-top:0">Each invite link works once and expires after 30 days. They'll get their own trail, owner page, and printable sign with its own QR code. Your duck and your sign don't change.</p>
+          <form id="invite-form" class="row" style="align-items:end">
+            <div class="field" style="margin:0">
+              <label for="invite-note">Who's it for? <span class="hint">(just a note for you)</span></label>
+              <input type="text" id="invite-note" maxlength="120" placeholder="The Joneses on Oak St">
+            </div>
+            <button class="btn" type="submit">✉️ Create invite link</button>
+          </form>
+          <div id="invite-msg" class="notice hidden" role="status"></div>
+          <div id="invites"></div>
+        </div>
+        <h3>Ducks</h3>
+        <div id="ducks"><div class="loading">Loading…</div></div>
+      </div>
     </section>
   </main>
 
   <script>
   (function () {
     const { api, el, formatDate, local } = Duck;
-    const TOKEN_KEY = "duckOwnerToken";
+    // Each duck keeps its own login, so one browser can manage several.
+    const TOKEN_KEY = Duck.duckId ? "duckOwnerToken:" + Duck.duckId : "duckOwnerToken";
     const fields = ["notifyEmail", "ownerName", "homeLocation", "returnAddress", "returnBy", "instructions"];
     let token = local.get(TOKEN_KEY);
 
@@ -113,6 +135,9 @@
       document.getElementById("app").classList.add("hidden");
       document.getElementById("logout").classList.add("hidden");
       document.getElementById("login").classList.remove("hidden");
+      const who = document.getElementById("login-duck");
+      who.textContent = Duck.duckId ? `Logging in to manage duck “${Duck.duckId}”.` : "";
+      who.classList.toggle("hidden", !Duck.duckId);
       document.getElementById("password").focus();
     }
 
@@ -131,7 +156,7 @@
         const res = await api("/api/owner/login", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ password: document.getElementById("password").value }),
+          body: JSON.stringify({ password: document.getElementById("password").value, duck: Duck.duckId }),
         });
         token = res.token;
         local.set(TOKEN_KEY, token);
@@ -146,9 +171,10 @@
     document.getElementById("logout").addEventListener("click", (e) => { e.preventDefault(); showLogin(); });
 
     // tabs
-    const tabs = { regs: document.getElementById("tab-regs"), settings: document.getElementById("tab-settings") };
+    const tabs = { regs: document.getElementById("tab-regs"), settings: document.getElementById("tab-settings"), ducks: document.getElementById("tab-ducks") };
     for (const [name, tab] of Object.entries(tabs)) {
       tab.addEventListener("click", () => {
+        if (name === "ducks") loadDucks();
         for (const [other, t] of Object.entries(tabs)) {
           t.setAttribute("aria-selected", String(other === name));
           document.getElementById("panel-" + other).classList.toggle("hidden", other !== name);
@@ -225,6 +251,11 @@
         const s = await authed("/api/owner/settings");
         for (const f of fields) document.getElementById(f).value = s[f] || "";
         document.getElementById("revealAll").checked = !!s.revealAll;
+        tabs.ducks.classList.toggle("hidden", !s.isAdmin);
+        const links = document.getElementById("duck-links");
+        links.replaceChildren("Your duck's trail: ", el("a", { href: s.trailUrl }, s.trailUrl),
+          el("br"), "Printable sign with your QR code: ", el("a", { href: s.signUrl }, s.signUrl));
+        links.classList.remove("hidden");
         document.getElementById("email-not-configured").classList.toggle("hidden", !!s.emailConfigured);
         document.getElementById("test-email").classList.toggle("hidden", !s.emailConfigured);
         showHomePhoto(s.homePhotoUrl);
@@ -302,6 +333,99 @@
         });
         msg.className = "notice ok";
         msg.textContent = "Saved! 🎄";
+      } catch (err) {
+        msg.className = "notice error";
+        msg.textContent = err.message;
+      }
+    });
+
+    // ---------- other ducks (site admin only) ----------
+
+    async function copy(text, button) {
+      try {
+        await navigator.clipboard.writeText(text);
+        const label = button.textContent;
+        button.textContent = "Copied!";
+        setTimeout(() => (button.textContent = label), 1500);
+      } catch {
+        prompt("Copy this link:", text);
+      }
+    }
+
+    function inviteRow(inv) {
+      const copyBtn = el("button", { type: "button", class: "btn small ghost", onclick: () => copy(inv.url, copyBtn) }, "📋 Copy link");
+      return el("div", { class: "invite" },
+        el("div", {},
+          el("strong", {}, inv.note || "Invite"), " ",
+          el("span", { class: "hint" }, `expires ${formatDate(inv.expiresAt)}`),
+          el("div", { class: "invite-url" }, inv.url)),
+        el("div", { class: "actions" }, copyBtn,
+          el("button", {
+            type: "button", class: "btn small red",
+            onclick: async () => {
+              if (!confirm("Cancel this invite? The link will stop working.")) return;
+              try { await authed("/api/admin/invites/" + encodeURIComponent(inv.code), { method: "DELETE" }); } catch (err) { alert(err.message); }
+              loadDucks();
+            },
+          }, "Cancel")));
+    }
+
+    function duckCard(d) {
+      const facts = [`ID ${d.id}`, `joined ${formatDate(d.createdAt)}`,
+        `${d.registrations} ${d.registrations === 1 ? "heist" : "heists"}`];
+      if (d.pending) facts.push(`${d.pending} waiting for vetting`);
+      if (d.lastRegistration) facts.push(`last heist ${formatDate(d.lastRegistration)}`);
+      return el("div", { class: "card duck-card" },
+        el("div", {},
+          el("h3", { style: "margin:0" }, d.ownerName || "(no name yet)"),
+          d.homeLocation && el("div", { class: "hint" }, d.homeLocation),
+          el("p", { class: "meta" }, facts.join(" · ")),
+          d.notifyEmail && el("p", { class: "meta" }, "📬 " + d.notifyEmail),
+          el("div", { class: "actions" },
+            el("a", { class: "btn small ghost", href: d.trailUrl, target: "_blank" }, "🗺️ Trail"),
+            el("a", { class: "btn small ghost", href: d.signUrl, target: "_blank" }, "🖨️ Sign"),
+            el("button", {
+              type: "button", class: "btn small red",
+              onclick: async (e) => {
+                const name = d.ownerName || d.id;
+                if (!confirm(`Delete ${name}'s duck permanently? Its whole trail, photos, and settings will be deleted, its QR code will stop working, and they won't be able to log in. This can't be undone.`)) return;
+                e.target.disabled = true;
+                try {
+                  await authed("/api/admin/ducks/" + encodeURIComponent(d.id), { method: "DELETE" });
+                } catch (err) {
+                  alert(err.message);
+                }
+                loadDucks();
+              },
+            }, "🗑️ Delete duck"))));
+    }
+
+    async function loadDucks() {
+      const box = document.getElementById("ducks");
+      const invites = document.getElementById("invites");
+      try {
+        const [{ ducks }, { invites: open }] = await Promise.all([authed("/api/admin/ducks"), authed("/api/admin/invites")]);
+        invites.replaceChildren(...(open.length ? [el("h4", {}, "Open invites"), ...open.map(inviteRow)] : []));
+        box.replaceChildren(...(ducks.length ? ducks.map(duckCard)
+          : [el("div", { class: "card loading" }, "No other ducks yet. Send an invite to get one waddling!")]));
+      } catch (err) {
+        box.replaceChildren(el("div", { class: "notice error" }, err.message));
+      }
+    }
+
+    document.getElementById("invite-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById("invite-msg");
+      const note = document.getElementById("invite-note");
+      try {
+        const inv = await authed("/api/admin/invites", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ note: note.value }),
+        });
+        note.value = "";
+        const copyBtn = el("button", { type: "button", class: "btn small", onclick: () => copy(inv.url, copyBtn) }, "📋 Copy link");
+        msg.className = "notice ok";
+        msg.replaceChildren("Invite created! Send this link to them: ", el("div", { class: "invite-url" }, inv.url), copyBtn);
+        loadDucks();
       } catch (err) {
         msg.className = "notice error";
         msg.textContent = err.message;

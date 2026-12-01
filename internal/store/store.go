@@ -1,4 +1,8 @@
-// Package store persists duck registrations and owner settings in SQLite.
+// Package store persists ducks, their registrations, and owner settings in SQLite.
+//
+// Several ducks can be tracked at once. The site admin's duck has the ID
+// OwnerDuck (the empty string), so everything created before ducks had IDs
+// belongs to it. Other ducks are created from single-use invites.
 package store
 
 import (
@@ -21,12 +25,47 @@ const (
 	StatusPhotoRejected Status = "photo_rejected" // entry is public, photo is not
 )
 
-// ErrNotFound is returned when a registration does not exist.
+// ErrNotFound is returned when a registration, duck, or image does not exist.
 var ErrNotFound = errors.New("not found")
+
+// ErrInviteInvalid is returned when an invite is unknown, used, or expired.
+var ErrInviteInvalid = errors.New("invite is invalid, used, or expired")
+
+// OwnerDuck is the ID of the site admin's duck. It always exists and has no
+// stored password (the admin logs in with OWNER_PASSWORD).
+const OwnerDuck = ""
+
+// Duck is a tenant: one duck with its own trail, settings, and owner login.
+type Duck struct {
+	ID           string
+	CreatedAt    time.Time
+	PasswordHash string
+}
+
+// DuckSummary describes a duck for the admin's list of ducks.
+type DuckSummary struct {
+	ID               string     `json:"id"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	OwnerName        string     `json:"ownerName"`
+	HomeLocation     string     `json:"homeLocation"`
+	NotifyEmail      string     `json:"notifyEmail"`
+	Registrations    int        `json:"registrations"`
+	Pending          int        `json:"pending"`
+	LastRegistration *time.Time `json:"lastRegistration,omitempty"`
+}
+
+// Invite lets someone create a new duck. Each invite can be used once.
+type Invite struct {
+	Code      string    `json:"code"`
+	Note      string    `json:"note"`
+	CreatedAt time.Time `json:"createdAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
 
 // Registration is one stop on the duck's journey.
 type Registration struct {
 	ID             int64     `json:"id"`
+	DuckID         string    `json:"-"`
 	CreatedAt      time.Time `json:"createdAt"`
 	Name           string    `json:"name"`
 	Street         string    `json:"street"`
@@ -37,7 +76,7 @@ type Registration struct {
 	HasPhoto       bool      `json:"hasPhoto"`
 }
 
-// Settings are configured by the duck's owner. Everything except NotifyEmail
+// Settings are configured by each duck's owner. Everything except NotifyEmail
 // is shown publicly; use Public to get the shareable subset.
 type Settings struct {
 	OwnerName     string `json:"ownerName"`
@@ -72,9 +111,26 @@ CREATE TABLE IF NOT EXISTS registrations (
 	status          TEXT NOT NULL,
 	photo           BLOB
 );
-CREATE TABLE IF NOT EXISTS settings (
+CREATE TABLE IF NOT EXISTS settings ( -- legacy single-duck settings, copied into duck_settings
 	id   INTEGER PRIMARY KEY CHECK (id = 1),
 	data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS duck_settings (
+	duck_id TEXT PRIMARY KEY,
+	data    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ducks (
+	id            TEXT PRIMARY KEY,
+	created_at    INTEGER NOT NULL,
+	password_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invites (
+	code       TEXT PRIMARY KEY,
+	note       TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL,
+	used_at    INTEGER,
+	duck_id    TEXT
 );
 CREATE TABLE IF NOT EXISTS images (
 	name       TEXT PRIMARY KEY,
@@ -82,8 +138,14 @@ CREATE TABLE IF NOT EXISTS images (
 	data       BLOB NOT NULL
 );`
 
-// HomePhotoName is the image shown at the start of the trail (Duck HQ).
-const HomePhotoName = "home"
+// HomePhotoName returns the name of the image shown at the start of a duck's
+// trail (its Duck HQ photo).
+func HomePhotoName(duckID string) string {
+	if duckID == OwnerDuck {
+		return "home"
+	}
+	return "home:" + duckID
+}
 
 // Open opens (and if needed creates) the database at path.
 func Open(path string) (*Store, error) {
@@ -96,31 +158,55 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrate upgrades a single-duck database: existing registrations and
+// settings become the admin's duck (OwnerDuck), so nothing visible changes.
+func migrate(db *sql.DB) error {
+	var hasDuckID bool
+	err := db.QueryRow(`SELECT COUNT(*) > 0 FROM pragma_table_info('registrations') WHERE name = 'duck_id'`).Scan(&hasDuckID)
+	if err != nil {
+		return err
+	}
+	if !hasDuckID {
+		if _, err := db.Exec(`ALTER TABLE registrations ADD COLUMN duck_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err = db.Exec(`
+		CREATE INDEX IF NOT EXISTS registrations_duck ON registrations (duck_id, id);
+		INSERT OR IGNORE INTO duck_settings (duck_id, data) SELECT '', data FROM settings WHERE id = 1;`)
+	return err
 }
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// Create stores a new pending registration with its photo and returns its ID.
+// Create stores a new pending registration for r.DuckID with its photo and
+// returns its ID.
 func (s *Store) Create(ctx context.Context, r Registration, photo []byte) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO registrations (created_at, name, street, city, public_location, message, status, photo)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.CreatedAt.Unix(), r.Name, r.Street, r.City, r.PublicLocation, r.Message, StatusPending, photo)
+		`INSERT INTO registrations (duck_id, created_at, name, street, city, public_location, message, status, photo)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.DuckID, r.CreatedAt.Unix(), r.Name, r.Street, r.City, r.PublicLocation, r.Message, StatusPending, photo)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
 }
 
-const selectColumns = `id, created_at, name, street, city, public_location, message, status, length(photo) > 0`
+const selectColumns = `id, duck_id, created_at, name, street, city, public_location, message, status, length(photo) > 0`
 
 func scan(row interface{ Scan(...any) error }) (Registration, error) {
 	var r Registration
 	var created int64
 	var hasPhoto sql.NullBool
-	err := row.Scan(&r.ID, &created, &r.Name, &r.Street, &r.City, &r.PublicLocation, &r.Message, &r.Status, &hasPhoto)
+	err := row.Scan(&r.ID, &r.DuckID, &created, &r.Name, &r.Street, &r.City, &r.PublicLocation, &r.Message, &r.Status, &hasPhoto)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -151,26 +237,28 @@ func (s *Store) Get(ctx context.Context, id int64) (Registration, error) {
 	return scan(s.db.QueryRowContext(ctx, `SELECT `+selectColumns+` FROM registrations WHERE id = ?`, id))
 }
 
-// All returns every registration, newest first (for the owner).
-func (s *Store) All(ctx context.Context) ([]Registration, error) {
-	return s.query(ctx, `SELECT `+selectColumns+` FROM registrations ORDER BY id DESC`)
+// All returns every registration for a duck, newest first (for its owner).
+func (s *Store) All(ctx context.Context, duckID string) ([]Registration, error) {
+	return s.query(ctx, `SELECT `+selectColumns+` FROM registrations WHERE duck_id = ? ORDER BY id DESC`, duckID)
 }
 
-// visibleClause selects registrations the public may see. The newest
-// registration (whatever its status) is always hidden so the duck's current
-// location stays secret, unless the owner has chosen to reveal everything.
-const visibleClause = `status IN ('approved', 'photo_rejected')
-	AND (? OR id < (SELECT MAX(id) FROM registrations))`
+// visibleClause selects a duck's registrations the public may see. Its
+// newest registration (whatever its status) is always hidden so the duck's
+// current location stays secret, unless the owner has chosen to reveal
+// everything. Parameters: duck ID, revealAll, duck ID.
+const visibleClause = `duck_id = ? AND status IN ('approved', 'photo_rejected')
+	AND (? OR id < (SELECT MAX(id) FROM registrations WHERE duck_id = ?))`
 
-// PublicTrail returns the stops the public may see, oldest first, along with
-// the total number of times the duck has been stolen.
-func (s *Store) PublicTrail(ctx context.Context, revealAll bool) ([]Registration, int, error) {
-	trail, err := s.query(ctx, `SELECT `+selectColumns+` FROM registrations WHERE `+visibleClause+` ORDER BY id`, revealAll)
+// PublicTrail returns the stops of a duck the public may see, oldest first,
+// along with the total number of times that duck has been stolen.
+func (s *Store) PublicTrail(ctx context.Context, duckID string, revealAll bool) ([]Registration, int, error) {
+	trail, err := s.query(ctx, `SELECT `+selectColumns+` FROM registrations WHERE `+visibleClause+` ORDER BY id`,
+		duckID, revealAll, duckID)
 	if err != nil {
 		return nil, 0, err
 	}
 	var total int
-	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM registrations`).Scan(&total)
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM registrations WHERE duck_id = ?`, duckID).Scan(&total)
 	return trail, total, err
 }
 
@@ -185,11 +273,11 @@ func (s *Store) Photo(ctx context.Context, id int64) ([]byte, error) {
 }
 
 // PublicPhoto returns a photo only if the public is allowed to see it.
-func (s *Store) PublicPhoto(ctx context.Context, id int64, revealAll bool) ([]byte, error) {
+func (s *Store) PublicPhoto(ctx context.Context, duckID string, id int64, revealAll bool) ([]byte, error) {
 	var photo []byte
 	err := s.db.QueryRowContext(ctx,
 		`SELECT photo FROM registrations WHERE id = ? AND status = 'approved' AND `+visibleClause,
-		id, revealAll).Scan(&photo)
+		id, duckID, revealAll, duckID).Scan(&photo)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && len(photo) == 0) {
 		return nil, ErrNotFound
 	}
@@ -224,11 +312,11 @@ func mustAffect(res sql.Result, err error) error {
 	return nil
 }
 
-// Settings returns the owner settings (zero value if never saved).
-func (s *Store) Settings(ctx context.Context) (Settings, error) {
+// Settings returns a duck's owner settings (zero value if never saved).
+func (s *Store) Settings(ctx context.Context, duckID string) (Settings, error) {
 	var settings Settings
 	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM settings WHERE id = 1`).Scan(&data)
+	err := s.db.QueryRowContext(ctx, `SELECT data FROM duck_settings WHERE duck_id = ?`, duckID).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return settings, nil
 	}
@@ -273,13 +361,179 @@ func (s *Store) DeleteImage(ctx context.Context, name string) error {
 	return err
 }
 
-// SaveSettings replaces the owner settings.
-func (s *Store) SaveSettings(ctx context.Context, settings Settings) error {
+// SaveSettings replaces a duck's owner settings.
+func (s *Store) SaveSettings(ctx context.Context, duckID string, settings Settings) error {
+	return saveSettings(ctx, s.db, duckID, settings)
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func saveSettings(ctx context.Context, db execer, duckID string, settings Settings) error {
 	data, err := json.Marshal(settings)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO settings (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`, string(data))
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO duck_settings (duck_id, data) VALUES (?, ?)
+		 ON CONFLICT(duck_id) DO UPDATE SET data = excluded.data`, duckID, string(data))
 	return err
+}
+
+// ---------- ducks and invites ----------
+
+// Duck returns a duck by ID. The admin's duck (OwnerDuck) always exists.
+func (s *Store) Duck(ctx context.Context, id string) (Duck, error) {
+	if id == OwnerDuck {
+		return Duck{ID: OwnerDuck}, nil
+	}
+	d := Duck{ID: id}
+	var created int64
+	err := s.db.QueryRowContext(ctx, `SELECT created_at, password_hash FROM ducks WHERE id = ?`, id).Scan(&created, &d.PasswordHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, ErrNotFound
+	}
+	d.CreatedAt = time.Unix(created, 0).UTC()
+	return d, err
+}
+
+// CreateDuck uses an invite to create a new duck with its initial settings.
+// It returns ErrInviteInvalid if the invite is unknown, used, or expired.
+func (s *Store) CreateDuck(ctx context.Context, inviteCode string, d Duck, settings Settings) error {
+	if d.ID == OwnerDuck {
+		return errors.New("a new duck needs an ID")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE invites SET used_at = ?, duck_id = ? WHERE code = ? AND used_at IS NULL AND expires_at > ?`,
+		d.CreatedAt.Unix(), d.ID, inviteCode, d.CreatedAt.Unix())
+	if err := mustAffect(res, err); errors.Is(err, ErrNotFound) {
+		return ErrInviteInvalid
+	} else if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO ducks (id, created_at, password_hash) VALUES (?, ?, ?)`,
+		d.ID, d.CreatedAt.Unix(), d.PasswordHash); err != nil {
+		return err
+	}
+	if err := saveSettings(ctx, tx, d.ID, settings); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Ducks lists every duck other than the admin's, newest first.
+func (s *Store) Ducks(ctx context.Context) ([]DuckSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT d.id, d.created_at, COALESCE(ds.data, '{}'),
+		       COUNT(r.id), COALESCE(SUM(r.status = 'pending'), 0), MAX(r.created_at)
+		FROM ducks d
+		LEFT JOIN duck_settings ds ON ds.duck_id = d.id
+		LEFT JOIN registrations r ON r.duck_id = d.id
+		GROUP BY d.id
+		ORDER BY d.created_at DESC, d.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DuckSummary{}
+	for rows.Next() {
+		var d DuckSummary
+		var created int64
+		var data string
+		var last sql.NullInt64
+		if err := rows.Scan(&d.ID, &created, &data, &d.Registrations, &d.Pending, &last); err != nil {
+			return nil, err
+		}
+		var settings Settings
+		if err := json.Unmarshal([]byte(data), &settings); err != nil {
+			return nil, err
+		}
+		d.CreatedAt = time.Unix(created, 0).UTC()
+		d.OwnerName, d.HomeLocation, d.NotifyEmail = settings.OwnerName, settings.HomeLocation, settings.NotifyEmail
+		if last.Valid {
+			t := time.Unix(last.Int64, 0).UTC()
+			d.LastRegistration = &t
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// DeleteDuck permanently removes a duck with its registrations, photos, and
+// settings. The admin's duck can't be deleted.
+func (s *Store) DeleteDuck(ctx context.Context, id string) error {
+	if id == OwnerDuck {
+		return errors.New("the admin's duck can't be deleted")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `DELETE FROM ducks WHERE id = ?`, id)
+	if err := mustAffect(res, err); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM registrations WHERE duck_id = ?`,
+		`DELETE FROM duck_settings WHERE duck_id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM images WHERE name = ?`, HomePhotoName(id)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CreateInvite stores a new invite.
+func (s *Store) CreateInvite(ctx context.Context, inv Invite) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO invites (code, note, created_at, expires_at) VALUES (?, ?, ?, ?)`,
+		inv.Code, inv.Note, inv.CreatedAt.Unix(), inv.ExpiresAt.Unix())
+	return err
+}
+
+// OpenInvites returns invites that are unused and unexpired, newest first.
+func (s *Store) OpenInvites(ctx context.Context, now time.Time) ([]Invite, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT code, note, created_at, expires_at FROM invites
+		 WHERE used_at IS NULL AND expires_at > ? ORDER BY created_at DESC, code`, now.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Invite{}
+	for rows.Next() {
+		var inv Invite
+		var created, expires int64
+		if err := rows.Scan(&inv.Code, &inv.Note, &created, &expires); err != nil {
+			return nil, err
+		}
+		inv.CreatedAt, inv.ExpiresAt = time.Unix(created, 0).UTC(), time.Unix(expires, 0).UTC()
+		out = append(out, inv)
+	}
+	return out, rows.Err()
+}
+
+// InviteIsOpen reports whether an invite can still be used.
+func (s *Store) InviteIsOpen(ctx context.Context, code string, now time.Time) (bool, error) {
+	var open bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) > 0 FROM invites WHERE code = ? AND used_at IS NULL AND expires_at > ?`, code, now.Unix()).Scan(&open)
+	return open, err
+}
+
+// DeleteInvite revokes an unused invite.
+func (s *Store) DeleteInvite(ctx context.Context, code string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM invites WHERE code = ? AND used_at IS NULL`, code)
+	return mustAffect(res, err)
 }
