@@ -77,21 +77,39 @@ type Registration struct {
 }
 
 // Settings are configured by each duck's owner. Everything except NotifyEmail
-// is shown publicly; use Public to get the shareable subset.
+// and Phone is shown publicly; use Public to get the shareable subset. The
+// email and phone are shared only as the owner's contact on the register page
+// (see Contact).
 type Settings struct {
 	OwnerName     string `json:"ownerName"`
 	HomeLocation  string `json:"homeLocation"`
 	ReturnAddress string `json:"returnAddress"`
 	ReturnBy      string `json:"returnBy"`
 	Instructions  string `json:"instructions"`
+	// DuckInstructions tell whoever has the duck how to steal and set it up;
+	// they are shown on the register page.
+	DuckInstructions string `json:"duckInstructions"`
 	RevealAll     bool   `json:"revealAll"`
 	NotifyEmail   string `json:"notifyEmail,omitempty"` // private: where new-registration alerts go
+	Phone         string `json:"phone,omitempty"`       // private: owner's phone number in E.164 form, e.g. +18015551234
 }
 
 // Public returns the settings with private fields cleared.
 func (s Settings) Public() Settings {
 	s.NotifyEmail = ""
+	s.Phone = ""
 	return s
+}
+
+// Contact is how whoever has the duck can reach its owner.
+type Contact struct {
+	Email string `json:"email,omitempty"`
+	Phone string `json:"phone,omitempty"`
+}
+
+// Contact returns the owner's contact details for the register page.
+func (s Settings) Contact() Contact {
+	return Contact{Email: s.NotifyEmail, Phone: s.Phone}
 }
 
 // Store wraps the SQLite database.

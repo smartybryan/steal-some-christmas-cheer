@@ -285,13 +285,29 @@ func (this *ServerFixture) TestRegistrationEmailFallsBackWhenSettingsEmpty() {
 	this.So(this.mailer.waitForMail(), should.Equal, []string{"fallback@example.com"})
 }
 
-func (this *ServerFixture) TestNotifyEmailIsNeverPublic() {
+func (this *ServerFixture) TestEmailAndPhoneArePublicOnlyAsContact() {
 	token := this.login()
-	this.putSettings(token, `{"ownerName":"Santa","notifyEmail":"owner@example.com"}`)
+	this.putSettings(token, `{"ownerName":"Santa","notifyEmail":"owner@example.com","phone":"801-555-1234"}`)
 
-	rec := this.do(httptest.NewRequest(http.MethodGet, "/api/public", nil))
-	this.So(rec.Body.String(), should.ContainSubstring, "Santa")
-	this.So(rec.Body.String(), should.NotContainSubstring, "owner@example.com")
+	var got struct {
+		Settings map[string]any
+		Contact  struct{ Email, Phone string }
+	}
+	_ = json.Unmarshal(this.do(httptest.NewRequest(http.MethodGet, "/api/public", nil)).Body.Bytes(), &got)
+	this.So(got.Settings["ownerName"], should.Equal, "Santa")
+	this.So(got.Settings, should.NotContainKey, "notifyEmail")
+	this.So(got.Settings, should.NotContainKey, "phone")
+	this.So(got.Contact.Email, should.Equal, "owner@example.com")
+	this.So(got.Contact.Phone, should.Equal, "+18015551234")
+}
+
+func (this *ServerFixture) TestDuckInstructionsArePublic() {
+	token := this.login()
+	this.So(this.putSettings(token, `{"duckInstructions":"Unplug it.\r\nCarry it gently."}`).Code, should.Equal, http.StatusOK)
+
+	var got struct{ Settings struct{ DuckInstructions string } }
+	_ = json.Unmarshal(this.do(httptest.NewRequest(http.MethodGet, "/api/public", nil)).Body.Bytes(), &got)
+	this.So(got.Settings.DuckInstructions, should.Equal, "Unplug it.\nCarry it gently.")
 }
 
 func (this *ServerFixture) TestOwnerSettingsIncludeEmailAndStatus() {
@@ -313,6 +329,42 @@ func (this *ServerFixture) TestInvalidNotifyEmailRejected() {
 	token := this.login()
 	this.So(this.putSettings(token, `{"notifyEmail":"not an email"}`).Code, should.Equal, http.StatusBadRequest)
 	this.So(this.putSettings(token, `{"notifyEmail":"Santa <s@example.com>"}`).Code, should.Equal, http.StatusBadRequest)
+}
+
+func (this *ServerFixture) TestPhoneIsNormalized() {
+	token := this.login()
+	this.So(this.putSettings(token, `{"ownerName":"Santa","phone":"(801) 555-1234"}`).Code, should.Equal, http.StatusOK)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/owner/settings", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	var got struct{ Phone string }
+	_ = json.Unmarshal(this.do(req).Body.Bytes(), &got)
+	this.So(got.Phone, should.Equal, "+18015551234")
+}
+
+func (this *ServerFixture) TestInvalidPhoneRejected() {
+	token := this.login()
+	this.So(this.putSettings(token, `{"phone":"555-1234"}`).Code, should.Equal, http.StatusBadRequest)
+	this.So(this.putSettings(token, `{"phone":"call me maybe"}`).Code, should.Equal, http.StatusBadRequest)
+	this.So(this.putSettings(token, `{"phone":""}`).Code, should.Equal, http.StatusOK)
+}
+
+func TestNormalizePhone(t *testing.T) {
+	for input, want := range map[string]string{
+		"8015551234":       "+18015551234",
+		"801.555.1234":     "+18015551234",
+		"1 (801) 555-1234": "+18015551234",
+		"+1 801 555 1234":  "+18015551234",
+		"+44 20 7946 0958": "+442079460958",
+		"555-1234":         "",
+		"+0123456789":      "",
+		"801-555-1234 x5":  "",
+	} {
+		got, ok := normalizePhone(input)
+		if got != want || ok != (want != "") {
+			t.Errorf("normalizePhone(%q) = %q, %v; want %q", input, got, ok, want)
+		}
+	}
 }
 
 func (this *ServerFixture) TestSendTestEmail() {

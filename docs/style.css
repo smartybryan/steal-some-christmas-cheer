@@ -200,6 +200,9 @@ section { margin: 40px 0; }
 .return-box { display: grid; grid-template-columns: auto 1fr; gap: 20px; align-items: center; }
 .return-box .big { font-size: 3.4rem; }
 .return-box address { font-style: normal; font-weight: 800; white-space: pre-line; font-size: 1.15rem; margin: 6px 0; }
+.tagline + .tagline { margin-top: 12px; }
+.duck-instructions { white-space: pre-line; }
+.duck-contact a { color: inherit; font-weight: 800; white-space: nowrap; }
 .instructions { white-space: pre-line; color: var(--muted); margin-top: 8px; }
 @media (max-width: 520px) { .return-box { grid-template-columns: 1fr; text-align: center; } }
 

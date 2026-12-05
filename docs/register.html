@@ -18,7 +18,9 @@
     <nav><a href="index.html">← Back to the duck trail</a></nav>
     <img class="hero-duck" src="duck.svg" alt="" style="width:min(160px,45vw)">
     <h1>You got the duck!</h1>
-    <p class="tagline">Nice heist! Register the duck's new home so it shows up on the trail. Don't worry: your stop stays secret until someone steals it from <em>you</em>.</p>
+    <p class="tagline duck-instructions hidden" id="duck-instructions"></p>
+    <p class="tagline duck-contact hidden" id="duck-contact"></p>
+    <p class="tagline">Register the duck's new home so it shows up on the trail. Don't worry: your stop stays secret until someone steals it from <em>you</em>.</p>
   </header>
 
   <main>
@@ -136,12 +138,35 @@
       } catch { /* the default note is fine */ }
     }
 
-    // Catch a mistyped or deleted duck before anyone fills in the form.
-    if (Duck.duckId) {
-      api(Duck.withDuck("/api/public")).catch((err) => {
-        showError(err.message);
-        submit.disabled = true;
-      });
+    // Show the owner's instructions and contact, and catch a mistyped or
+    // deleted duck before anyone fills in the form.
+    api(Duck.withDuck("/api/public")).then(showOwnerNotes).catch((err) => {
+      if (!Duck.duckId) return;
+      showError(err.message);
+      submit.disabled = true;
+    });
+
+    function showOwnerNotes({ settings, contact }) {
+      const instructions = document.getElementById("duck-instructions");
+      if (settings.duckInstructions) {
+        instructions.textContent = settings.duckInstructions;
+        instructions.classList.remove("hidden");
+      }
+      const { email, phone } = contact || {};
+      if (!email && !phone) return;
+      const ways = [email && "email", phone && "text"].filter(Boolean).join(" or ");
+      const box = document.getElementById("duck-contact");
+      box.replaceChildren(`We know accidents can happen so if there are problems that arise, ${ways} me. `,
+        email ? el("a", { href: "mailto:" + email }, email) : "",
+        email && phone ? " " : "",
+        phone ? el("a", { href: "sms:" + phone }, formatPhone(phone)) : "");
+      box.classList.remove("hidden");
+    }
+
+    // formatPhone shows US/Canada numbers as (801) 555-1234.
+    function formatPhone(p) {
+      const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(p);
+      return m ? `(${m[1]}) ${m[2]}-${m[3]}` : p;
     }
 
     function showError(msg) { errorBox.textContent = msg; errorBox.classList.remove("hidden"); }

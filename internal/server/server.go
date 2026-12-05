@@ -152,6 +152,7 @@ func (s *Server) handlePublic(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings":     settings.Public(),
+		"contact":      settings.Contact(),
 		"homePhotoUrl": s.homePhotoURL(r.Context(), duck),
 		"stops":        stops,
 		"totalSteals":  total,
@@ -544,6 +545,7 @@ func sanitizeSettings(settings store.Settings) (store.Settings, string) {
 	settings.ReturnAddress = truncate(cleanMultiline(settings.ReturnAddress), 300)
 	settings.ReturnBy = truncate(clean(settings.ReturnBy), 80)
 	settings.Instructions = truncate(cleanMultiline(settings.Instructions), 2000)
+	settings.DuckInstructions = truncate(cleanMultiline(settings.DuckInstructions), 2000)
 	settings.NotifyEmail = clean(settings.NotifyEmail)
 	if settings.NotifyEmail != "" {
 		addr, err := mail.ParseAddress(settings.NotifyEmail)
@@ -552,7 +554,41 @@ func sanitizeSettings(settings store.Settings) (store.Settings, string) {
 		}
 		settings.NotifyEmail = addr.Address
 	}
+	if settings.Phone = clean(settings.Phone); settings.Phone != "" {
+		phone, ok := normalizePhone(settings.Phone)
+		if !ok {
+			return settings, "That phone number doesn't look right. Include the area code, e.g. (801) 555-1234."
+		}
+		settings.Phone = phone
+	}
 	return settings, ""
+}
+
+// normalizePhone converts a phone number to E.164 form (+ and digits only).
+// Ten-digit numbers, or eleven starting with 1, are taken as US/Canada; any
+// other number must start with + and its country code.
+func normalizePhone(s string) (string, bool) {
+	international := strings.HasPrefix(s, "+")
+	var digits strings.Builder
+	for _, r := range strings.TrimPrefix(s, "+") {
+		switch {
+		case r >= '0' && r <= '9':
+			digits.WriteRune(r)
+		case strings.ContainsRune(" -.()", r):
+		default:
+			return "", false
+		}
+	}
+	d := digits.String()
+	switch {
+	case international && len(d) >= 8 && len(d) <= 15 && d[0] != '0':
+		return "+" + d, true
+	case !international && len(d) == 10:
+		return "+1" + d, true
+	case !international && len(d) == 11 && d[0] == '1':
+		return "+" + d, true
+	}
+	return "", false
 }
 
 // ---------- helpers ----------

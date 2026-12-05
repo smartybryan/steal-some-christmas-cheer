@@ -49,12 +49,16 @@
       <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="hidden">
         <form id="settings-form" class="card">
           <div class="field">
-            <label for="notifyEmail">📬 Email me when someone registers <span class="hint">(private, never shown on the site)</span></label>
+            <label for="notifyEmail">📬 Email me when someone registers <span class="hint">(shown only on the register page, so whoever has the duck can reach you)</span></label>
             <input type="email" id="notifyEmail" maxlength="254" autocomplete="email" placeholder="you@example.com">
             <p class="hint" style="margin:6px 0 0">You'll get a link to approve or reject the photo right from your phone.</p>
             <div id="email-not-configured" class="notice info hidden">The server isn't set up to send email yet. Ask whoever runs it to set the SMTP settings (see the README).</div>
             <button type="button" id="test-email" class="btn small ghost" style="margin-top:8px">Send a test email</button>
             <div id="test-email-msg" class="notice hidden" role="status"></div>
+          </div>
+          <div class="field">
+            <label for="phone">📱 Your phone number <span class="hint">(shown only on the register page, so whoever has the duck can text you)</span></label>
+            <input type="tel" id="phone" maxlength="30" autocomplete="tel" placeholder="(801) 555-1234">
           </div>
           <hr style="border:0;border-top:2px dashed var(--line);margin:20px 0">
           <div class="field">
@@ -84,7 +88,11 @@
             <input type="text" id="returnBy" maxlength="80">
           </div>
           <div class="field">
-            <label for="instructions">Extra instructions <span class="hint">(optional)</span></label>
+            <label for="duckInstructions">How to steal and set up the duck <span class="hint">(shown on the register page to whoever just got the duck)</span></label>
+            <textarea id="duckInstructions" maxlength="2000" placeholder="Unplug it from the extension cord, then carry it by the base. At your place, stake it down and plug in the fan so it inflates."></textarea>
+          </div>
+          <div class="field">
+            <label for="instructions">Extra instructions <span class="hint">(optional, shown on the trail page under the return address, in “After New Year's, send the duck home”)</span></label>
             <textarea id="instructions" maxlength="2000" placeholder="Just leave it on the porch. Please deflate gently and fold the scarf!"></textarea>
           </div>
           <div class="field">
@@ -122,7 +130,7 @@
     const { api, el, formatDate, local } = Duck;
     // Each duck keeps its own login, so one browser can manage several.
     const TOKEN_KEY = Duck.duckId ? "duckOwnerToken:" + Duck.duckId : "duckOwnerToken";
-    const fields = ["notifyEmail", "ownerName", "homeLocation", "returnAddress", "returnBy", "instructions"];
+    const fields = ["notifyEmail", "phone", "ownerName", "homeLocation", "returnAddress", "returnBy", "instructions", "duckInstructions"];
     let token = local.get(TOKEN_KEY);
 
     const authed = (path, opts = {}) =>
