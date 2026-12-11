@@ -100,8 +100,9 @@
           el("div", {},
             el("div", { class: "who" }, `Stop #${i + 1}: ${stop.name}`),
             el("div", { class: "where" }, "📍 " + stop.location),
-            el("div", { class: "when" }, "Stolen " + formatDate(stop.date) +
-              (i === trail.length - 1 && !holderSecret && !settings.revealAll ? " · 🦆 Has the duck now!" : "")),
+            el("div", { class: "when" }, "Stolen " + formatDate(stop.date),
+              i === trail.length - 1 && !holderSecret && !settings.revealAll &&
+                el("span", { class: "has-duck" }, " · ", el("img", { src: "duck.svg", alt: "" }), " Has the duck now!")),
             stop.message && el("p", { class: "msg" }, `“${stop.message}”`)));
         items.push(el("li", { class: "stop" }, el("div", { class: "pin" }, el("img", { src: "duck.svg", alt: "" })), card));
       });
