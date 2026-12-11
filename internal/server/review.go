@@ -141,7 +141,7 @@ func (s *Server) handleReviewSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	done := map[string]string{
-		"approve":      "✅ Approved! It will appear on the trail once the duck moves on.",
+		"approve":      "✅ Approved! It now appears on the trail.",
 		"reject_photo": "🙈 Photo hidden. The stop will still appear on the trail.",
 		"delete":       "🗑️ Deleted.",
 	}[req.Action]

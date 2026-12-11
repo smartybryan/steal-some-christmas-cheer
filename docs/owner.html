@@ -42,7 +42,7 @@
       </div>
 
       <div id="panel-regs" role="tabpanel" aria-labelledby="tab-regs">
-        <p class="notice info">The newest registration is the duck's <strong>current</strong> location. It stays hidden from the public until someone steals the duck again, even if you approve it now.</p>
+        <p class="notice info">The newest registration is the duck's <strong>current</strong> location. Until you approve it, the trail shows a “Top Secret” mystery stop. Once you approve it, it appears on the trail.</p>
         <div id="regs"><div class="loading">Loading…</div></div>
       </div>
 
@@ -97,7 +97,7 @@
           </div>
           <div class="field">
             <label class="toggle"><input type="checkbox" id="revealAll">
-              <span>Reveal the final location <span class="hint">(turn on after the season ends to show the whole trail, including the last stop)</span></span>
+              <span>The season is over <span class="hint">(turn on after the season ends to end the trail with a “season is over” note)</span></span>
             </label>
           </div>
           <div id="settings-msg" class="notice hidden" role="status"></div>
@@ -241,7 +241,7 @@
         el("div", {},
           el("div", {},
             el("span", { class: "status " + r.status }, statusLabel[r.status] || r.status), " ",
-            isCurrent && el("span", { class: "status tag-current" }, "🤫 Current holder (hidden)")),
+            isCurrent && el("span", { class: "status tag-current" }, r.status === "pending" ? "🤫 Current holder (secret until approved)" : "🦆 Current holder")),
           el("p", { class: "meta" }, `#${r.id} · ${formatDate(r.createdAt)} · Full address: ${r.street}, ${r.city}`),
           r.message && el("p", {}, `“${r.message}”`),
           el("div", { class: "row" },

@@ -71,7 +71,7 @@
       stops.replaceChildren(el("li", { class: "notice error" }, "The duck trail is hiding too! " + err.message));
     }
 
-    function render({ settings, homePhotoUrl, stops: trail, totalSteals }) {
+    function render({ settings, homePhotoUrl, stops: trail, totalSteals, holderSecret }) {
       const counter = document.getElementById("counter");
       counter.replaceChildren(
         el("strong", {}, totalSteals),
@@ -100,7 +100,8 @@
           el("div", {},
             el("div", { class: "who" }, `Stop #${i + 1}: ${stop.name}`),
             el("div", { class: "where" }, "📍 " + stop.location),
-            el("div", { class: "when" }, "Stolen " + formatDate(stop.date)),
+            el("div", { class: "when" }, "Stolen " + formatDate(stop.date) +
+              (i === trail.length - 1 && !holderSecret && !settings.revealAll ? " · 🦆 Has the duck now!" : "")),
             stop.message && el("p", { class: "msg" }, `“${stop.message}”`)));
         items.push(el("li", { class: "stop" }, el("div", { class: "pin" }, el("img", { src: "duck.svg", alt: "" })), card));
       });
@@ -110,13 +111,13 @@
           el("div", { class: "card" }, el("div", {},
             el("div", { class: "where" }, "The season is over!"),
             el("p", {}, "Thanks for playing! Time to bring the duck home.")))));
-      } else if (totalSteals > 0) {
+      } else if (holderSecret) {
         items.push(el("li", { class: "stop secret" }, el("div", { class: "pin" }, "?"),
           el("div", { class: "card" }, el("div", {},
             el("div", { class: "who" }, "Current location"),
             el("div", { class: "where" }, "Top Secret!"),
-            el("p", {}, "Someone has the duck right now… but who? Its hiding spot is revealed only after the next heist. Get sleuthing!")))));
-      } else {
+            el("p", {}, "Someone has the duck right now… but who? Its hiding spot will be revealed soon. Get sleuthing!")))));
+      } else if (totalSteals === 0) {
         items.push(el("li", { class: "stop secret" }, el("div", { class: "pin" }, "?"),
           el("div", { class: "card" }, el("div", {},
             el("div", { class: "where" }, "Still at Duck HQ!"),

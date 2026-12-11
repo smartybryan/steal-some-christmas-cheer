@@ -140,7 +140,8 @@ type publicResponse struct {
 		Location string
 		PhotoURL string
 	}
-	TotalSteals int
+	TotalSteals  int
+	HolderSecret bool
 }
 
 func (this *ServerFixture) public() publicResponse {
@@ -159,10 +160,10 @@ func (this *ServerFixture) TestFullHeistFlow() {
 
 	token := this.login()
 	this.So(this.review(token, 1, "approve"), should.Equal, http.StatusOK)
-	this.So(this.review(token, 2, "approve"), should.Equal, http.StatusOK)
 
 	res := this.public()
 	this.So(res.TotalSteals, should.Equal, 2)
+	this.So(res.HolderSecret, should.BeTrue)
 	this.So(res.Stops, should.HaveLength, 1)
 	this.So(res.Stops[0].Name, should.Equal, "The Elves")
 	this.So(res.Stops[0].Location, should.Equal, "Candy Cane Ln, Springfield")
@@ -170,6 +171,14 @@ func (this *ServerFixture) TestFullHeistFlow() {
 
 	this.So(this.do(httptest.NewRequest(http.MethodGet, "/api/photos/1", nil)).Code, should.Equal, http.StatusOK)
 	this.So(this.do(httptest.NewRequest(http.MethodGet, "/api/photos/2", nil)).Code, should.Equal, http.StatusNotFound)
+
+	this.So(this.review(token, 2, "approve"), should.Equal, http.StatusOK)
+
+	res = this.public()
+	this.So(res.HolderSecret, should.BeFalse)
+	this.So(res.Stops, should.HaveLength, 2)
+	this.So(res.Stops[1].Name, should.Equal, "The Reindeer")
+	this.So(this.do(httptest.NewRequest(http.MethodGet, "/api/photos/2", nil)).Code, should.Equal, http.StatusOK)
 }
 
 func (this *ServerFixture) TestPublicResponseNeverContainsHouseNumbers() {
@@ -305,7 +314,9 @@ func (this *ServerFixture) TestDuckInstructionsArePublic() {
 	token := this.login()
 	this.So(this.putSettings(token, `{"duckInstructions":"Unplug it.\r\nCarry it gently."}`).Code, should.Equal, http.StatusOK)
 
-	var got struct{ Settings struct{ DuckInstructions string } }
+	var got struct {
+		Settings struct{ DuckInstructions string }
+	}
 	_ = json.Unmarshal(this.do(httptest.NewRequest(http.MethodGet, "/api/public", nil)).Body.Bytes(), &got)
 	this.So(got.Settings.DuckInstructions, should.Equal, "Unplug it.\nCarry it gently.")
 }

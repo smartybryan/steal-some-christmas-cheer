@@ -4,8 +4,8 @@ A neighborhood holiday game. An inflatable duck in a Santa hat and scarf sits on
 **"Steal Me For Some Christmas Cheer."** Families plan a heist, steal the duck, display it in their own
 yard, and scan the QR code on the sign to register.
 
-The website shows the duck's trail, but **never the current location**. A stop appears only after
-someone else steals the duck from that house, so finding it is part of the fun.
+The website shows the duck's trail. A new stop stays a "Top Secret" mystery until the owner approves it,
+then it appears on the trail.
 
 ## How it fits together
 
@@ -18,8 +18,9 @@ GitHub Pages (docs/)  ──fetch──▶  Go server (you host it)  ──▶  
  sign.html  printable lawn sign    ──▶ email (SMTP) and/or text (Twilio) to the owner
 ```
 
-- **Secret location:** the server leaves out the newest registration (pending or approved) from every public
-  response, including its photo. Turn on "Reveal the final location" in owner settings after the season ends.
+- **Secret until approved:** the server leaves pending registrations out of every public response, including
+  their photos. While the newest registration is pending, the trail shows a "Top Secret" mystery stop; once you
+  approve it, it appears on the trail. Turn on "The season is over" in owner settings after the season ends.
 - **Vetting:** every registration starts as pending. You get an email or text with a signed link to approve,
   hide the photo, or delete the entry, right from your phone. You can do the same on `owner.html`.
 - **Privacy:** only the street name and city are shown publicly (e.g. "Maple St, Springfield"). You can

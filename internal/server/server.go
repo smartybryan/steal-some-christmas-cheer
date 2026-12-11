@@ -136,7 +136,12 @@ func (s *Server) handlePublic(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	trail, total, err := s.store.PublicTrail(r.Context(), duck, settings.RevealAll)
+	trail, total, err := s.store.PublicTrail(r.Context(), duck)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	holderSecret, err := s.store.HolderIsSecret(r.Context(), duck)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -156,6 +161,7 @@ func (s *Server) handlePublic(w http.ResponseWriter, r *http.Request) {
 		"homePhotoUrl": s.homePhotoURL(r.Context(), duck),
 		"stops":        stops,
 		"totalSteals":  total,
+		"holderSecret": holderSecret,
 	})
 }
 
@@ -169,12 +175,7 @@ func (s *Server) handlePublicPhoto(w http.ResponseWriter, r *http.Request) {
 		writePhoto(w, nil, err, "")
 		return
 	}
-	settings, err := s.store.Settings(r.Context(), reg.DuckID)
-	if err != nil {
-		serverError(w, err)
-		return
-	}
-	photo, err := s.store.PublicPhoto(r.Context(), reg.DuckID, id, settings.RevealAll)
+	photo, err := s.store.PublicPhoto(r.Context(), reg.DuckID, id)
 	writePhoto(w, photo, err, "public, max-age=300")
 }
 

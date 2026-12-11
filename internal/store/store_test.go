@@ -57,29 +57,50 @@ func (this *StoreFixture) names(trail []Registration) []string {
 }
 
 func (this *StoreFixture) TestEmptyTrail() {
-	trail, total, err := this.store.PublicTrail(this.ctx, OwnerDuck, false)
+	trail, total, err := this.store.PublicTrail(this.ctx, OwnerDuck)
 	this.So(err, should.BeNil)
 	this.So(trail, should.BeEmpty)
 	this.So(total, should.Equal, 0)
 }
 
-func (this *StoreFixture) TestNewestRegistrationIsHiddenEvenWhenApproved() {
+func (this *StoreFixture) TestApprovedNewestIsPublic() {
 	this.add("first", StatusApproved)
-	this.add("second", StatusApproved)
+	last := this.add("second", StatusApproved)
 
-	trail, total, err := this.store.PublicTrail(this.ctx, OwnerDuck, false)
+	trail, total, err := this.store.PublicTrail(this.ctx, OwnerDuck)
 	this.So(err, should.BeNil)
-	this.So(this.names(trail), should.Equal, []string{"first"})
+	this.So(this.names(trail), should.Equal, []string{"first", "second"})
 	this.So(total, should.Equal, 2)
+
+	photo, err := this.store.PublicPhoto(this.ctx, OwnerDuck, last)
+	this.So(err, should.BeNil)
+	this.So(string(photo), should.Equal, "jpeg")
+
+	secret, err := this.store.HolderIsSecret(this.ctx, OwnerDuck)
+	this.So(err, should.BeNil)
+	this.So(secret, should.BeFalse)
 }
 
-func (this *StoreFixture) TestPendingNewestStillHidesItselfAndRevealsPrevious() {
+func (this *StoreFixture) TestPendingNewestIsSecretAndPreviousIsPublic() {
 	this.add("first", StatusApproved)
-	this.add("second", StatusPending)
+	last := this.add("second", StatusPending)
 
-	trail, _, err := this.store.PublicTrail(this.ctx, OwnerDuck, false)
+	trail, _, err := this.store.PublicTrail(this.ctx, OwnerDuck)
 	this.So(err, should.BeNil)
 	this.So(this.names(trail), should.Equal, []string{"first"})
+
+	_, err = this.store.PublicPhoto(this.ctx, OwnerDuck, last)
+	this.So(errors.Is(err, ErrNotFound), should.BeTrue)
+
+	secret, err := this.store.HolderIsSecret(this.ctx, OwnerDuck)
+	this.So(err, should.BeNil)
+	this.So(secret, should.BeTrue)
+}
+
+func (this *StoreFixture) TestNoRegistrationsIsNotSecret() {
+	secret, err := this.store.HolderIsSecret(this.ctx, OwnerDuck)
+	this.So(err, should.BeNil)
+	this.So(secret, should.BeFalse)
 }
 
 func (this *StoreFixture) TestPendingEntriesAreNeverPublic() {
@@ -87,58 +108,34 @@ func (this *StoreFixture) TestPendingEntriesAreNeverPublic() {
 	this.add("second", StatusApproved)
 	this.add("third", StatusApproved)
 
-	trail, _, err := this.store.PublicTrail(this.ctx, OwnerDuck, false)
+	trail, _, err := this.store.PublicTrail(this.ctx, OwnerDuck)
 	this.So(err, should.BeNil)
-	this.So(this.names(trail), should.Equal, []string{"second"})
+	this.So(this.names(trail), should.Equal, []string{"second", "third"})
 }
 
 func (this *StoreFixture) TestPhotoRejectedEntriesArePublicWithoutPhoto() {
 	first := this.add("first", StatusPhotoRejected)
-	this.add("second", StatusApproved)
 
-	trail, _, err := this.store.PublicTrail(this.ctx, OwnerDuck, false)
+	trail, _, err := this.store.PublicTrail(this.ctx, OwnerDuck)
 	this.So(err, should.BeNil)
 	this.So(this.names(trail), should.Equal, []string{"first"})
 
-	_, err = this.store.PublicPhoto(this.ctx, OwnerDuck, first, false)
+	_, err = this.store.PublicPhoto(this.ctx, OwnerDuck, first)
 	this.So(errors.Is(err, ErrNotFound), should.BeTrue)
 }
 
-func (this *StoreFixture) TestRevealAllShowsNewest() {
-	this.add("first", StatusApproved)
-	last := this.add("second", StatusApproved)
-
-	trail, _, err := this.store.PublicTrail(this.ctx, OwnerDuck, true)
-	this.So(err, should.BeNil)
-	this.So(this.names(trail), should.Equal, []string{"first", "second"})
-
-	photo, err := this.store.PublicPhoto(this.ctx, OwnerDuck, last, true)
-	this.So(err, should.BeNil)
-	this.So(string(photo), should.Equal, "jpeg")
-}
-
-func (this *StoreFixture) TestNewestPhotoIsNotPublic() {
-	first := this.add("first", StatusApproved)
-	last := this.add("second", StatusApproved)
-
-	_, err := this.store.PublicPhoto(this.ctx, OwnerDuck, last, false)
-	this.So(errors.Is(err, ErrNotFound), should.BeTrue)
-
-	photo, err := this.store.PublicPhoto(this.ctx, OwnerDuck, first, false)
-	this.So(err, should.BeNil)
-	this.So(string(photo), should.Equal, "jpeg")
-}
-
-func (this *StoreFixture) TestDeletingSpamRevealsNothingNew() {
+func (this *StoreFixture) TestDeletingPendingSpamRevealsHolderAgain() {
 	this.add("first", StatusApproved)
 	this.add("holder", StatusApproved)
 	spam := this.add("spam", StatusPending)
 
 	this.So(this.store.Delete(this.ctx, spam), should.BeNil)
 
-	trail, _, err := this.store.PublicTrail(this.ctx, OwnerDuck, false)
+	trail, _, err := this.store.PublicTrail(this.ctx, OwnerDuck)
 	this.So(err, should.BeNil)
-	this.So(this.names(trail), should.Equal, []string{"first"})
+	this.So(this.names(trail), should.Equal, []string{"first", "holder"})
+	secret, _ := this.store.HolderIsSecret(this.ctx, OwnerDuck)
+	this.So(secret, should.BeFalse)
 }
 
 func (this *StoreFixture) TestSettingsRoundTrip() {
@@ -198,14 +195,14 @@ func (this *StoreFixture) TestEachDuckHasItsOwnTrail() {
 	this.addTo("duck1", "tenant second", StatusApproved)
 	this.addTo("duck1", "tenant third", StatusApproved)
 
-	trail, total, err := this.store.PublicTrail(this.ctx, OwnerDuck, false)
+	trail, total, err := this.store.PublicTrail(this.ctx, OwnerDuck)
 	this.So(err, should.BeNil)
-	this.So(this.names(trail), should.Equal, []string{"owner first"})
+	this.So(this.names(trail), should.Equal, []string{"owner first", "owner second"})
 	this.So(total, should.Equal, 2)
 
-	trail, total, err = this.store.PublicTrail(this.ctx, "duck1", false)
+	trail, total, err = this.store.PublicTrail(this.ctx, "duck1")
 	this.So(err, should.BeNil)
-	this.So(this.names(trail), should.Equal, []string{"tenant first", "tenant second"})
+	this.So(this.names(trail), should.Equal, []string{"tenant first", "tenant second", "tenant third"})
 	this.So(total, should.Equal, 3)
 
 	all, _ := this.store.All(this.ctx, OwnerDuck)
@@ -264,9 +261,9 @@ func (this *StoreFixture) TestMigratesSingleDuckDatabase() {
 	for range 2 { // migrating twice is harmless
 		st, err := Open(path)
 		this.So(err, should.BeNil)
-		trail, total, err := st.PublicTrail(this.ctx, OwnerDuck, false)
+		trail, total, err := st.PublicTrail(this.ctx, OwnerDuck)
 		this.So(err, should.BeNil)
-		this.So(this.names(trail), should.Equal, []string{"first"})
+		this.So(this.names(trail), should.Equal, []string{"first", "second"})
 		this.So(total, should.Equal, 2)
 		settings, _ := st.Settings(this.ctx, OwnerDuck)
 		this.So(settings.OwnerName, should.Equal, "The Smiths")

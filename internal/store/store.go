@@ -21,7 +21,7 @@ type Status string
 
 const (
 	StatusPending       Status = "pending"        // waiting for the owner to vet it
-	StatusApproved      Status = "approved"       // entry and photo are public (once the duck moves on)
+	StatusApproved      Status = "approved"       // entry and photo are public
 	StatusPhotoRejected Status = "photo_rejected" // entry is public, photo is not
 )
 
@@ -89,9 +89,9 @@ type Settings struct {
 	// DuckInstructions tell whoever has the duck how to steal and set it up;
 	// they are shown on the register page.
 	DuckInstructions string `json:"duckInstructions"`
-	RevealAll     bool   `json:"revealAll"`
-	NotifyEmail   string `json:"notifyEmail,omitempty"` // private: where new-registration alerts go
-	Phone         string `json:"phone,omitempty"`       // private: owner's phone number in E.164 form, e.g. +18015551234
+	RevealAll        bool   `json:"revealAll"`
+	NotifyEmail      string `json:"notifyEmail,omitempty"` // private: where new-registration alerts go
+	Phone            string `json:"phone,omitempty"`       // private: owner's phone number in E.164 form, e.g. +18015551234
 }
 
 // Public returns the settings with private fields cleared.
@@ -260,24 +260,32 @@ func (s *Store) All(ctx context.Context, duckID string) ([]Registration, error) 
 	return s.query(ctx, `SELECT `+selectColumns+` FROM registrations WHERE duck_id = ? ORDER BY id DESC`, duckID)
 }
 
-// visibleClause selects a duck's registrations the public may see. Its
-// newest registration (whatever its status) is always hidden so the duck's
-// current location stays secret, unless the owner has chosen to reveal
-// everything. Parameters: duck ID, revealAll, duck ID.
-const visibleClause = `duck_id = ? AND status IN ('approved', 'photo_rejected')
-	AND (? OR id < (SELECT MAX(id) FROM registrations WHERE duck_id = ?))`
+// visibleClause selects a duck's registrations the public may see: the ones
+// its owner has vetted. Parameter: duck ID.
+const visibleClause = `duck_id = ? AND status IN ('approved', 'photo_rejected')`
 
 // PublicTrail returns the stops of a duck the public may see, oldest first,
 // along with the total number of times that duck has been stolen.
-func (s *Store) PublicTrail(ctx context.Context, duckID string, revealAll bool) ([]Registration, int, error) {
-	trail, err := s.query(ctx, `SELECT `+selectColumns+` FROM registrations WHERE `+visibleClause+` ORDER BY id`,
-		duckID, revealAll, duckID)
+func (s *Store) PublicTrail(ctx context.Context, duckID string) ([]Registration, int, error) {
+	trail, err := s.query(ctx, `SELECT `+selectColumns+` FROM registrations WHERE `+visibleClause+` ORDER BY id`, duckID)
 	if err != nil {
 		return nil, 0, err
 	}
 	var total int
 	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM registrations WHERE duck_id = ?`, duckID).Scan(&total)
 	return trail, total, err
+}
+
+// HolderIsSecret reports whether a duck's newest registration is still
+// waiting to be vetted, so its current holder is not yet public.
+func (s *Store) HolderIsSecret(ctx context.Context, duckID string) (bool, error) {
+	var status Status
+	err := s.db.QueryRowContext(ctx,
+		`SELECT status FROM registrations WHERE duck_id = ? ORDER BY id DESC LIMIT 1`, duckID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return status == StatusPending, err
 }
 
 // Photo returns the stored photo for a registration.
@@ -291,11 +299,11 @@ func (s *Store) Photo(ctx context.Context, id int64) ([]byte, error) {
 }
 
 // PublicPhoto returns a photo only if the public is allowed to see it.
-func (s *Store) PublicPhoto(ctx context.Context, duckID string, id int64, revealAll bool) ([]byte, error) {
+func (s *Store) PublicPhoto(ctx context.Context, duckID string, id int64) ([]byte, error) {
 	var photo []byte
 	err := s.db.QueryRowContext(ctx,
 		`SELECT photo FROM registrations WHERE id = ? AND status = 'approved' AND `+visibleClause,
-		id, duckID, revealAll, duckID).Scan(&photo)
+		id, duckID).Scan(&photo)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && len(photo) == 0) {
 		return nil, ErrNotFound
 	}
